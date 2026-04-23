@@ -1,0 +1,48 @@
+Device: mps
+Snapshots: train=16, cal=5, test=5
+
+=== GNN (withlag) ===
+  in_dim = 24 (15 numeric + 9 sectors)
+  epoch   1  train_rmse= 25.53   cal_rmse= 22.61
+  epoch   5  train_rmse= 24.05   cal_rmse= 21.45
+  epoch  10  train_rmse= 22.68   cal_rmse= 20.17
+  epoch  15  train_rmse= 21.67   cal_rmse= 19.36
+  epoch  20  train_rmse= 20.72   cal_rmse= 18.65
+  epoch  25  train_rmse= 19.89   cal_rmse= 17.94
+  epoch  30  train_rmse= 19.19   cal_rmse= 17.09
+  epoch  35  train_rmse= 18.16   cal_rmse= 16.41
+  epoch  40  train_rmse= 17.33   cal_rmse= 17.10
+  epoch  45  train_rmse= 16.60   cal_rmse= 14.89
+  epoch  50  train_rmse= 15.72   cal_rmse= 14.16
+  epoch  55  train_rmse= 15.81   cal_rmse= 13.89
+  epoch  60  train_rmse= 15.67   cal_rmse= 13.35
+  epoch  65  train_rmse= 14.15   cal_rmse= 12.57
+  epoch  70  train_rmse= 14.28   cal_rmse= 12.33
+  epoch  75  train_rmse= 13.17   cal_rmse= 11.65
+  train  RMSE= 12.59 bps   MAE=  7.21 bps   R²=+0.7517
+  cal    RMSE= 11.65 bps   MAE=  7.14 bps   R²=+0.7353
+  test   RMSE= 12.73 bps   MAE=  8.06 bps   R²=+0.6825
+
+=== GNN (nolag) ===
+  in_dim = 22 (13 numeric + 9 sectors)
+  epoch   1  train_rmse= 25.45   cal_rmse= 22.63
+  epoch   5  train_rmse= 24.52   cal_rmse= 21.92
+  epoch  10  train_rmse= 23.71   cal_rmse= 21.44
+  epoch  15  train_rmse= 23.19   cal_rmse= 21.39
+  epoch  20  train_rmse= 22.78   cal_rmse= 20.88
+  epoch  25  train_rmse= 22.49   cal_rmse= 20.61
+  epoch  30  train_rmse= 22.24   cal_rmse= 20.39
+  epoch  35  train_rmse= 22.00   cal_rmse= 20.35
+  epoch  40  train_rmse= 21.77   cal_rmse= 20.01
+  epoch  45  train_rmse= 21.68   cal_rmse= 19.78
+  epoch  50  train_rmse= 21.37   cal_rmse= 19.65
+  epoch  55  train_rmse= 21.20   cal_rmse= 19.60
+  epoch  60  train_rmse= 21.02   cal_rmse= 19.46
+  epoch  65  train_rmse= 20.84   cal_rmse= 19.27
+  epoch  70  train_rmse= 20.85   cal_rmse= 19.47
+  epoch  75  train_rmse= 20.69   cal_rmse= 19.12
+  train  RMSE= 20.37 bps   MAE= 14.18 bps   R²=+0.3498
+  cal    RMSE= 19.12 bps   MAE= 13.35 bps   R²=+0.2866
+  test   RMSE= 19.69 bps   MAE= 13.73 bps   R²=+0.2407
+
+Saved 134,284 predictions to data/gnn_predictions.parquet

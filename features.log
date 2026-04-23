@@ -1,0 +1,26 @@
+Loaded panel: 501,869 rows, 5684 bonds
+Enter your WRDS username [jqin]:WRDS recommends setting up a .pgpass file.
+Create .pgpass file now [y/n]?: Created .pgpass file successfully.
+You can create this file yourself at any time with the create_pgpass_file() function.
+Loading library list...
+Done
+Issuers: 3,302, sectors: {'Manufacturing': 767, 'Finance': 753, 'TransportUtilComm': 603, 'Services': 334, 'Mining/Construction': 320, 'Unknown': 280, 'Trade': 188, 'PublicAdmin': 52, 'Agriculture': 5}
+Matched 809 issuers to PERMNOs (of 3508 total)
+Equity obs: 99,845
+/Users/jqin/anaconda3/lib/python3.11/site-packages/pandas/core/arrays/masked.py:672: RuntimeWarning: divide by zero encountered in log
+  result = getattr(ufunc, method)(*inputs2, **kwargs)
+Macro: 132 days, cols: ['date', 'vix', 'ig_oas', 'hy_oas', 'tsy_10y', 'tsy_2y', 'tsy_slope']
+
+Enriched panel: 501,869 rows, 35 columns
+
+Feature coverage (% non-null):
+  sector             100.0%
+  permno              63.0%
+  ret_5d              60.9%
+  vol_30d             48.1%
+  log_mcap            62.9%
+  vix                100.0%
+  ig_oas             100.0%
+  tsy_slope          100.0%
+  rating_num          99.1%
+  residual_lag1       98.9%

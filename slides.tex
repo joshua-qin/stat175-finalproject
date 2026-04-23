@@ -1,0 +1,657 @@
+\documentclass[aspectratio=169]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{whale}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{colortbl}
+
+\definecolor{goodgreen}{RGB}{0,140,0}
+\definecolor{badred}{RGB}{180,0,0}
+\definecolor{highlight}{RGB}{0,82,136}
+
+\newcommand{\good}[1]{\textcolor{goodgreen}{\textbf{#1}}}
+\newcommand{\bad}[1]{\textcolor{badred}{#1}}
+\newcommand{\hl}[1]{\textcolor{highlight}{\textbf{#1}}}
+\newcommand{\bps}{\,\text{bps}}
+
+\title[Bond Spread Prediction via GNN]{Bond Credit Spread Prediction\\via Graph Neural Networks}
+\subtitle{STAT 175 Final Project}
+\date{}
+
+\begin{document}
+
+% ============================================================
+\begin{frame}
+\titlepage
+\end{frame}
+
+% ============================================================
+\begin{frame}{Overview}
+\tableofcontents
+\end{frame}
+
+\section{Problem Setup}
+
+% ============================================================
+\begin{frame}{Motivation}
+\begin{columns}
+\begin{column}{0.55\textwidth}
+\textbf{Corporate bond markets are large and opaque.}
+\begin{itemize}
+  \item \$10+ trillion US investment-grade (IG) market
+  \item Bonds trade OTC, often infrequently
+  \item Mispricing relative to peers is hard to detect in real time
+\end{itemize}
+
+\vspace{0.4cm}
+\textbf{Research question:}\\
+Can a graph neural network — which models relationships \emph{between} bonds — predict each bond's spread relative to its peers, and can it improve on classical tabular models?
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{block}{Key Insight}
+Bonds from the same issuer, rating, and maturity class move together. A GNN can propagate information \emph{across} related bonds within a snapshot — something a standard regression cannot do.
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Target Variable: Residual Spread}
+\textbf{G-spread}: excess yield over a matched Treasury.\\
+\qquad If a 10y corporate yields 5.3\% and 10y Treasury yields 4.3\%, g-spread = 100 bps.
+
+\vspace{0.3cm}
+\textbf{Peer groups} are defined daily by \textbf{credit rating} $\times$ \textbf{maturity bucket}:
+\[
+\text{buckets} \in \{0\text{--}2\text{y},\; 2\text{--}5\text{y},\; 5\text{--}10\text{y},\; 10\text{--}20\text{y},\; 20+\text{y}\}
+\]
+
+\textbf{Benchmark}: median g-spread of all bonds in the same peer group that day.
+
+\[
+\boxed{\text{residual} = \text{g-spread} - \text{benchmark}}
+\]
+
+\begin{itemize}
+  \item \textbf{Positive residual}: bond trades \emph{wide} $\to$ potentially cheap / undervalued
+  \item \textbf{Negative residual}: bond trades \emph{tight} $\to$ potentially expensive / overvalued
+  \item Range: approximately $[-135,\; +150]$ bps; mean $\approx 0$, std $\approx 24$ bps
+\end{itemize}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Data and Splits}
+\begin{columns}
+\begin{column}{0.52\textwidth}
+\textbf{Universe}: $\sim$5{,}200 US IG corporate bonds per week\\
+($\geq \$100$M outstanding, Jan--Jun 2024)
+
+\vspace{0.3cm}
+\textbf{Granularity}:
+\begin{itemize}
+  \item Daily panel: 501{,}869 trade observations
+  \item Weekly snapshots: 26 weeks (Mon--Fri aggregated by mean)
+\end{itemize}
+
+\vspace{0.3cm}
+\textbf{Time-based splits} (no look-ahead):
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Split & Dates & Weeks \\
+\midrule
+Train & Jan 2 -- Apr 22 & 16 \\
+Cal & Apr 23 -- May 27 & 5 \\
+\textbf{Test} & \textbf{May 28 -- Jun 25} & \textbf{5} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{column}
+\begin{column}{0.44\textwidth}
+\textbf{Node features} (per bond per week):
+\begin{itemize}\small
+  \item Bond structure: maturity, coupon, rating
+  \item Equity signals: ret\_5d, ret\_30d, vol\_30d, log\_mcap
+  \item Macro: VIX, IG OAS, HY OAS, TSY slope
+  \item Peer group: benchmark spread
+  \item \hl{Lag: spread\_lag1, residual\_lag1}
+\end{itemize}
+\vspace{0.2cm}
+\textbf{Predict-zero floor} (always predict 0):\\
+\quad Test RMSE = $22.79\bps$
+\end{column}
+\end{columns}
+\end{frame}
+
+% ============================================================
+\begin{frame}{The Lag Feature}
+\begin{block}{What is \texttt{residual\_lag1}?}
+Each bond's residual from its \emph{previous trade observation} — not necessarily yesterday. Illiquid bonds may not trade for days or weeks, so the lag varies per bond.
+\end{block}
+
+\vspace{0.3cm}
+\textbf{Why it matters:}
+\begin{itemize}
+  \item Bond spreads are highly autocorrelated
+  \item XGBoost assigns \textbf{68\%} feature importance to \texttt{residual\_lag1} alone
+  \item Without lag features: XGBoost test R$^2$ = $+0.58$ vs $+0.95$ with them
+\end{itemize}
+
+\vspace{0.3cm}
+\begin{alertblock}{Implication}
+Any model that lacks lag features will appear much weaker. The primary challenge is not predicting the \emph{level} of the spread — it's predicting the \emph{change} from the last observation.
+\end{alertblock}
+\end{frame}
+
+\section{Baseline Models}
+
+% ============================================================
+\begin{frame}{Model 1: Ridge Regression}
+\textbf{Features}: years-to-maturity, coupon, rating, equity signals, macro, benchmark, lag spreads, day-of-week, month, sector one-hot. All standardized. $\alpha = 10$.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Split & RMSE & MAE & R$^2$ \\
+\midrule
+Train & 6.77 bps & 2.67 bps & $+0.928$ \\
+Cal   & 4.79 bps & 2.02 bps & $+0.955$ \\
+\textbf{Test}  & \textbf{5.38 bps} & \textbf{2.18 bps} & $\mathbf{+0.943}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\begin{block}{Strengths}
+\begin{itemize}
+  \item Simple and interpretable
+  \item Strong test R$^2 = 0.943$
+  \item Cal RMSE (4.79) $<$ Test RMSE (5.38): no overfitting
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.46\textwidth}
+\begin{alertblock}{Limitation}
+Linear model cannot capture interactions between lag features and bond characteristics (rating $\times$ lag, sector $\times$ lag, etc.)
+\end{alertblock}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Model 2: XGBoost}
+500 trees, max\_depth = 6, lr = 0.05, early stopping on cal set.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Split & RMSE & MAE & R$^2$ \\
+\midrule
+Train & 4.98 bps & 2.22 bps & $+0.961$ \\
+Cal   & 4.57 bps & 2.00 bps & $+0.959$ \\
+\textbf{Test}  & \textbf{5.14 bps} & \textbf{2.24 bps} & $\mathbf{+0.948}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\textbf{Top 10 features (with lag):}\\[4pt]
+\small
+\begin{tabular}{lrlr}
+\texttt{residual\_lag1} & 68.4\% & \texttt{log\_mcap} & 0.9\% \\
+\texttt{spread\_lag1}   & 8.4\%  & \texttt{rating\_num} & 0.9\% \\
+\texttt{sec\_Finance}   & 7.2\%  & \texttt{sec\_Unknown} & 0.8\% \\
+\texttt{benchmark}      & 4.0\%  & \texttt{sec\_Mining} & 0.8\% \\
+\texttt{sec\_Manuf.}    & 1.2\%  & \texttt{sec\_Trade} & 0.8\% \\
+\end{tabular}
+
+\vspace{0.2cm}
+\normalsize
+XGBoost outperforms Ridge by $\mathbf{+0.24\bps}$ RMSE on the test set.
+\end{frame}
+
+\section{Graph Neural Network}
+
+% ============================================================
+\begin{frame}{Graph Construction}
+\textbf{Weekly snapshot graph}: bonds that traded this week $\to$ nodes; two edge types:
+
+\begin{columns}
+\begin{column}{0.48\textwidth}
+\textbf{Issuer edges}\\
+All pairs of bonds from the \emph{same issuer}.\\
+Weight $= 1.0$.\\[6pt]
+\emph{Rationale}: co-issuer bonds share credit quality, covenants, and sector exposure. Ridge's error on bond A likely correlates with its error on bond B from the same issuer.
+\end{column}
+\begin{column}{0.48\textwidth}
+\textbf{k-NN edges} ($k=15$)\\
+Nearest neighbors in (rating, $\log$-maturity, sector $\times 3$) Euclidean space.\\
+Weight $= \exp(-\text{distance})$.\\[6pt]
+\emph{Rationale}: similar bonds should have similar residuals. Sector dummies weighted $\times 3$ to prefer within-sector neighbors.
+\end{column}
+\end{columns}
+
+\vspace{0.4cm}
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+Edge type & Count/snapshot & Avg weight \\
+\midrule
+Issuer & $\sim$34{,}500 & 1.000 \\
+k-NN   & $\sim$40{,}700 & 0.935 \\
+\textbf{Total} & $\mathbf{\sim 75{,}000}$ & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{frame}
+
+% ============================================================
+\begin{frame}{GNN Architecture}
+\textbf{2-layer GraphConv} with LayerNorm, dropout, and a \emph{linear skip connection}:
+
+\[
+\hat{y} = \underbrace{\text{head}\!\left(\text{ReLU}\!\left(\text{LN}\!\left(\text{Conv}_2(\cdots)\right)\right)\right)}_{\text{graph path}} + \underbrace{\text{skip}(\mathbf{x})}_{\text{linear path}}
+\]
+
+The skip connection lets the model degenerate to a linear regressor when the graph signal is not helpful — important because lag features alone explain most of the variance.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Hyperparameter & Value \\
+\midrule
+Hidden dim & 128 \\
+Dropout & 0.2 \\
+Optimizer & Adam, lr $= 5\times10^{-4}$, wd $= 10^{-4}$ \\
+Max epochs & 75 (early stopping, patience = 8) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Standalone GNN Results}
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Split & RMSE & MAE & R$^2$ \\
+\midrule
+Train & 12.73 bps & 7.63 bps & $+0.746$ \\
+Cal   & 11.56 bps & 7.15 bps & $+0.739$ \\
+\textbf{Test}  & \textbf{12.35 bps} & \textbf{7.75 bps} & $\mathbf{+0.701}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\begin{alertblock}{The GNN is substantially weaker than both tabular models}
+Standalone GNN: 12.35 bps \quad vs \quad Ridge: 5.38 bps \quad vs \quad XGBoost: 5.14 bps
+\end{alertblock}
+
+\vspace{0.2cm}
+\textbf{Why?} The GNN operates on weekly-aggregated node features and propagates information through the graph. It \emph{cannot replicate} the precision of direct autocorrelation from lag features in a tabular model. The graph path adds noise on top of the lag signal rather than sharpening it.
+
+\vspace{0.2cm}
+$\Rightarrow$ The GNN needs to \emph{complement} tabular models, not replace them.
+\end{frame}
+
+\section{Ensemble Methods}
+
+% ============================================================
+\begin{frame}{Why Naive Ensembling Fails}
+\textbf{Attempt}: add \texttt{ridge\_pred} as an extra node feature, train GNN normally.
+
+\vspace{0.3cm}
+\textbf{Result}: Ridge+GNN $= 10.92\bps$ — \bad{worse than Ridge alone (5.38 bps)}.
+
+\vspace{0.3cm}
+\textbf{Root cause — message passing corruption:}
+\begin{enumerate}
+  \item Bond A has \texttt{ridge\_pred} $= 5\bps$ (very accurate)
+  \item Bond A's 15 k-NN neighbors have \texttt{ridge\_pred} $\in \{-3, 8, 2, 15, -5, \ldots\}$
+  \item After GraphConv aggregation, Bond A's representation is a \emph{mix} of its own prediction and its neighbors' predictions
+  \item This smearing degrades the per-bond signal
+\end{enumerate}
+
+\vspace{0.3cm}
+The skip connection \emph{should} recover this (bypasses convolution), but with 25 scaled input dimensions and 128 hidden units, the optimizer does not converge to ``just copy this one feature.''
+\end{frame}
+
+% ============================================================
+\begin{frame}{Option 1: Residual Correction (Recommended)}
+\textbf{Key idea}: change the \emph{target}, not the inputs.
+
+\[
+\text{GNN trains to predict:} \quad y^* = \underbrace{\text{residual}}_{\text{true label}} - \underbrace{\hat{y}_{\text{base}}}_{\text{Ridge/XGB pred}}
+\]
+\[
+\text{Final prediction:} \quad \hat{y}_{\text{ensemble}} = \hat{y}_{\text{base}} + \underbrace{\text{GNN}(\mathbf{x}, \mathcal{G})}_{\text{correction}}
+\]
+
+\begin{block}{Why this works}
+\begin{itemize}
+  \item \texttt{base\_pred} is \textbf{never an input feature} — graph convolution cannot corrupt it
+  \item It is a hard-wired additive term in the final output
+  \item If GNN learns nothing useful, correction $\to 0$ and output $= \hat{y}_{\text{base}}$
+  \item \textbf{Guaranteed} $\geq$ base model performance on train by construction
+  \item GNN focuses on finding \emph{systematic issuer-level biases} in the base model
+\end{itemize}
+\end{block}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Ensemble Results: All Three Options}
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Model & Test RMSE & Test MAE & Test R$^2$ & $\Delta$ vs base \\
+\midrule
+Ridge (base) & 5.38 & 2.18 & $+0.943$ & --- \\
+\good{Ridge + GNN (Opt 1)} & \good{5.35} & \good{2.08} & \good{$+0.944$} & \good{$-0.03$} \\
+\bad{Ridge + GNN (Opt 2)} & \bad{12.19} & \bad{7.75} & \bad{$+0.709$} & \bad{$+6.81$} \\
+\bad{Ridge + GNN (Opt 3)} & \bad{5.38} & \bad{2.18} & \bad{$+0.943$} & \bad{0.00} \\
+\midrule
+XGBoost (base) & 5.14 & 2.24 & $+0.948$ & --- \\
+\good{XGB + GNN (Opt 1)} & \good{5.10} & \good{2.20} & \good{$+0.949$} & \good{$-0.04$} \\
+\bad{XGB + GNN (Opt 2)} & \bad{11.70} & \bad{7.21} & \bad{$+0.732$} & \bad{$+6.56$} \\
+\bad{XGB + GNN (Opt 3)} & \bad{5.14} & \bad{2.24} & \bad{$+0.948$} & \bad{0.00} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.2cm}
+\small
+Opt 2 (late fusion): \texttt{base\_pred} enters only after GraphConv — head fails to weight it correctly.\\
+Opt 3 (linear blend): optimal $\alpha = 1.00$ on cal set — GNN has zero orthogonal signal.
+
+\vspace{0.2cm}
+\normalsize
+\hl{Best overall: XGBoost + GNN (Option 1) — RMSE = 5.10 bps, R$^2$ = +0.949}
+\end{frame}
+
+\section{Graph Construction Experiments}
+
+% ============================================================
+\begin{frame}{Which Graph Helps Most?}
+All experiments: Ridge + GNN Option 1, 2-layer GraphConv, Ridge RMSE $= 5.3825\bps$ (fixed).
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Graph variant & Ridge+GNN RMSE & $\Delta\bps$ \\
+\midrule
+\rowcolor{green!15}
+\textbf{Issuer-only} & \textbf{5.3062} & \textbf{+0.076 $\bigstar$} \\
+Issuer + kNN-5 & 5.3379 & +0.045 $\bigstar$ \\
+Baseline (issuer + kNN-15) & 5.3524 & +0.030 $\bigstar$ \\
+Issuer + kNN-15 richer features & 5.3561 & +0.026 $\bigstar$ \\
+kNN-only (k=15) & 5.3632 & +0.019 $\bigstar$ \\
+Issuer + kNN-30 & 5.3655 & +0.017 $\bigstar$ \\
+Peer-group (rating $\times$ mat bucket) & 5.3733 & +0.009 $\bigstar$ \\
+\rowcolor{red!10}
+Random (k=15, control) & 5.3962 & $-0.014$ $\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.2cm}
+\textbf{Takeaways}: issuer-only edges are best; adding k-NN adds noise; random graph \emph{hurts} (confirming graph structure matters); peer-group barely helps (Ridge already captures it via \texttt{benchmark}).
+\end{frame}
+
+\section{GNN Architecture Experiments}
+
+% ============================================================
+\begin{frame}{Part A: GNN Architecture Variants}
+All experiments: \textbf{issuer-only edges} (best graph), Ridge + GNN Option 1.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Architecture & Test RMSE & $\Delta$ vs Ridge \\
+\midrule
+\rowcolor{green!15}
+\textbf{GraphSAGE 2-layer} & \textbf{5.2592} & \textbf{+0.123 $\bigstar$} \\
+GraphConv 3-layer (deep) & 5.3060 & +0.077 $\bigstar$ \\
+GraphConv 2-layer (baseline) & 5.3063 & +0.076 $\bigstar$ \\
+GAT 2-layer, 4 heads & 5.3243 & +0.058 $\bigstar$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\begin{block}{Why GraphSAGE wins}
+SAGEConv uses \textbf{mean aggregation} — every co-issuer bond contributes equally. For issuer-only edges where all bonds are peers by construction, uniform averaging is optimal. GAT's \emph{learned} attention adds no value when edge importance is inherently uniform.
+\end{block}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Part B: Edge Similarity Metrics}
+All experiments: GraphConv + issuer + top-$k$ ($k=15$) edges by similarity metric.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Similarity metric & Test RMSE & $\Delta$ vs Ridge \\
+\midrule
+\rowcolor{green!15}
+\textbf{Dot-product kNN} & \textbf{5.3234} & \textbf{+0.059 $\bigstar$} \\
+Euclidean kNN (baseline) & 5.3489 & +0.034 $\bigstar$ \\
+Cosine kNN & 5.3566 & +0.026 $\bigstar$ \\
+Full-feature cosine kNN & 5.3589 & +0.024 $\bigstar$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\textbf{Dot-product similarity} rewards bonds that are \emph{large in the same absolute directions} (e.g., high rating \emph{and} long maturity), not merely angular alignment (cosine). Using all 15 numeric features for cosine similarity does not improve over the compact (rating, log-maturity, sector) space — more features add noise to neighbor selection.
+\end{frame}
+
+% ============================================================
+\begin{frame}{Part C: Feature Augmentation}
+Both experiments: GraphConv + issuer-only edges, Ridge + GNN Option 1.
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Method & Test RMSE & $\Delta$ vs Ridge \\
+\midrule
+\rowcolor{green!20}
+\textbf{Issuer-aggregate features} & \textbf{5.2045} & \textbf{+0.178 $\bigstar$} \\
+Node2Vec embeddings (dim=32) & 5.3334 & +0.049 $\bigstar$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{0.3cm}
+\begin{block}{Issuer-aggregate features (best of all experiments)}
+Three new node features added to every bond:
+\begin{itemize}
+  \item Mean same-issuer \texttt{spread\_lag1}
+  \item Mean same-issuer \texttt{residual\_lag1}
+  \item Number of co-issuer bonds in this snapshot
+\end{itemize}
+These encode the issuer-level aggregate signal \emph{explicitly} as features — the GNN then uses graph message passing to refine them further.
+\end{block}
+\end{frame}
+
+% ============================================================
+\begin{frame}{What is the GNN Actually Contributing?}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{The core mechanism}:
+\begin{enumerate}
+  \item Bond A (issuer X): \texttt{ridge\_pred} $= 50$, true $= 60$, error $= +10\bps$
+  \item Bond B (issuer X): \texttt{ridge\_pred} $= 45$, true $= ?$
+  \item GNN with issuer edges: Bond B receives Bond A's embedding during message passing
+  \item GNN correction for Bond B shifts upward — ``my co-issuer bond is being underestimated this week, so I probably am too''
+\end{enumerate}
+\end{column}
+\begin{column}{0.46\textwidth}
+\begin{alertblock}{This is dynamic, not static}
+Ridge (even with issuer fixed effects) learns a \emph{historical average} issuer bias. The GNN correction is \emph{same-week} and responds to current market conditions for that issuer.
+\end{alertblock}
+
+\vspace{0.3cm}
+\begin{block}{Confirmed by experiments}
+Issuer-aggregate features (same idea, made explicit) achieve the best RMSE of all variants: \textbf{5.2045 bps}.
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+\section{Subset Analysis}
+
+% ============================================================
+\begin{frame}{Where Does the GNN Help Most?}
+Model: GraphSAGE + issuer-only + Ridge residual correction. Test set, 25{,}904 observations.
+
+\begin{columns}
+\begin{column}{0.48\textwidth}
+\textbf{By sector:}
+\vspace{0.1cm}
+\begin{tabular}{lrr}
+\toprule
+Sector & Ridge & $\Delta$ \\
+\midrule
+TransportUtilComm & 5.66 & \good{+0.18} \\
+Manufacturing     & 5.35 & \good{+0.14} \\
+Finance           & 5.60 & \good{+0.11} \\
+Services          & 4.17 & \good{+0.07} \\
+Trade             & 3.99 & +0.02 \\
+Mining/Constr.    & 6.86 & +0.01 \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3cm}
+\textbf{By maturity:}
+\vspace{0.1cm}
+\begin{tabular}{lrr}
+\toprule
+Bucket & Ridge & $\Delta$ \\
+\midrule
+Long ($\geq$10y) & 5.48 & \good{+0.16} \\
+Medium (5--10y)  & 4.60 & \good{+0.15} \\
+Short ($<$5y)    & 5.79 & +0.09 \\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.48\textwidth}
+\textbf{By rating tier:}
+\vspace{0.1cm}
+\begin{tabular}{lrr}
+\toprule
+Tier & Ridge & $\Delta$ \\
+\midrule
+BBB/BBB$-$ (9--11) & 6.21 & \good{+0.22} \\
+A$-$/BBB$+$ (6--8) & 4.70 & \good{+0.08} \\
+AAA--A ($\leq$5)   & 3.92 & +0.03 \\
+BB$+$ below ($>$11)& 2.02 & \bad{$-0.11$} \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3cm}
+\begin{block}{GNN helps most for}
+\begin{itemize}
+  \item \textbf{BBB/BBB-}: most bonds, most mispricing volatility, strong issuer clustering
+  \item \textbf{TransportUtilComm}: large multi-bond issuers (utilities, railroads) with correlated credit events
+  \item \textbf{Long maturity}: duration exposure shared across co-issuer bonds
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+\section{Summary}
+
+% ============================================================
+\begin{frame}{Overall Model Rankings (Test RMSE)}
+\begin{center}
+\begin{tabular}{clcc}
+\toprule
+Rank & Configuration & RMSE & $\Delta$ vs Ridge \\
+\midrule
+1 & \good{Issuer-agg. features + GraphConv} & \good{5.2045} & \good{+0.178} \\
+2 & GraphSAGE + issuer-only & 5.2524 & +0.130 \\
+3 & XGBoost + GNN Option 1 & 5.10$^*$ & ($-0.04$ vs XGB) \\
+4 & GAT 4-head + issuer-only & 5.3243 & +0.058 \\
+5 & Dot-product kNN + GraphConv & 5.3234 & +0.059 \\
+6 & Node2Vec (dim=32) + GraphConv & 5.3334 & +0.049 \\
+7 & GraphConv 2-layer + issuer-only & 5.3063 & +0.076 \\
+8 & Euclidean kNN + issuer (baseline) & 5.3489 & +0.034 \\
+\midrule
+Ref & Ridge (tabular baseline) & 5.3825 & --- \\
+Ref & XGBoost (tabular baseline) & 5.14$^*$ & --- \\
+Ref & Standalone GNN & 12.35 & $-6.97$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\small $^*$ XGB RMSE is on a different ensemble (Ridge RMSE $= 5.3825$, XGB RMSE $= 5.1362$ at weekly level).
+\end{frame}
+
+% ============================================================
+\begin{frame}{Key Takeaways}
+\begin{enumerate}
+  \setlength\itemsep{0.4em}
+  \item \textbf{Lag features dominate.} \texttt{residual\_lag1} drives 68\% of XGBoost's importance. Spreads are highly autocorrelated; most of the predictable signal is autocorrelation.
+
+  \item \textbf{Standalone GNN cannot beat tabular models.} Graph message passing cannot replicate the precision of direct lag-feature autocorrelation (GNN: 12.35 vs Ridge: 5.38 bps).
+
+  \item \textbf{Residual correction (Option 1) is the only viable ensemble.} Naive feature concatenation corrupts the signal via message passing; late fusion fails to learn the base prediction's weight; linear blend assigns $\alpha = 1$ to the base model.
+
+  \item \textbf{Issuer-only edges are best.} Same-issuer bonds have correlated Ridge errors. Adding k-NN edges adds noise; random graph hurts.
+
+  \item \textbf{GraphSAGE outperforms GraphConv and GAT} on issuer-only graphs because mean aggregation is optimal when all neighbors are equally relevant.
+
+  \item \textbf{The GNN's contribution is dynamic issuer-level error aggregation.} Making this explicit as issuer-aggregate features achieves the best single-model RMSE (5.20 bps) across all experiments.
+
+  \item \textbf{GNN adds most value for BBB/BBB- bonds and multi-bond sectors} (TransportUtilComm, Manufacturing) where issuer-level error correlation is strongest.
+\end{enumerate}
+\end{frame}
+
+% ============================================================
+\begin{frame}{Conclusions and Future Work}
+\begin{columns}
+\begin{column}{0.52\textwidth}
+\textbf{What we found:}
+\begin{itemize}
+  \item Best model: XGBoost + GNN residual correction (R$^2 = 0.949$)
+  \item Best Ridge ensemble: issuer-aggregate features + GraphConv (RMSE = 5.20 bps)
+  \item The GNN does not outperform tabular models alone, but consistently improves them when used as a corrector
+\end{itemize}
+\end{column}
+\begin{column}{0.44\textwidth}
+\textbf{Future directions:}
+\begin{itemize}
+  \item Add issuer fixed effects to Ridge/XGBoost directly to test how much GNN's gain is recoverable statically
+  \item True multi-step forecasting (predict next week's residual)
+  \item Temporal GNN architectures (e.g., TGAT, DySAT) to model graph evolution across weeks
+  \item Conformal prediction intervals for trading signals
+  \item Expand to high-yield (HY) bonds where spread volatility is larger
+\end{itemize}
+\end{column}
+\end{columns}
+
+\vspace{0.5cm}
+\begin{center}
+\large \textbf{Thank you}
+\end{center}
+\end{frame}
+
+\end{document}

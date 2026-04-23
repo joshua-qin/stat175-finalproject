@@ -1,0 +1,37 @@
+Loaded 134,284 weekly observations
+split
+cal      25738
+test     25904
+train    82642
+
+Optimal alpha (Ridge blend, fit on cal): 1.0000
+  → final = 1.0000 * ridge_pred + 0.0000 * gnn_pred
+
+Optimal alpha (XGBoost blend, fit on cal): 1.0000
+  → final = 1.0000 * xgb_pred + 0.0000 * gnn_pred
+
+=== Weekly comparison: TRAIN (82,642 obs) ===
+  predict_zero (floor)            RMSE= 25.63 bps
+  ridge      (with lag)           RMSE=  6.77 bps   MAE=  2.67 bps   R²=+0.9283
+  xgboost    (with lag)           RMSE=  4.98 bps   MAE=  2.22 bps   R²=+0.9612
+  gnn        (with lag)           RMSE= 12.73 bps   MAE=  7.63 bps   R²=+0.7462
+  ridge + gnn (opt3 blend)        RMSE=  6.77 bps   MAE=  2.67 bps   R²=+0.9283
+  xgboost + gnn (opt3 blend)      RMSE=  4.98 bps   MAE=  2.22 bps   R²=+0.9612
+
+=== Weekly comparison: CAL (25,738 obs) ===
+  predict_zero (floor)            RMSE= 22.86 bps
+  ridge      (with lag)           RMSE=  4.79 bps   MAE=  2.02 bps   R²=+0.9553
+  xgboost    (with lag)           RMSE=  4.57 bps   MAE=  2.00 bps   R²=+0.9592
+  gnn        (with lag)           RMSE= 11.56 bps   MAE=  7.15 bps   R²=+0.7394
+  ridge + gnn (opt3 blend)        RMSE=  4.79 bps   MAE=  2.02 bps   R²=+0.9553
+  xgboost + gnn (opt3 blend)      RMSE=  4.57 bps   MAE=  2.00 bps   R²=+0.9592
+
+=== Weekly comparison: TEST (25,904 obs) ===
+  predict_zero (floor)            RMSE= 22.79 bps
+  ridge      (with lag)           RMSE=  5.38 bps   MAE=  2.18 bps   R²=+0.9433
+  xgboost    (with lag)           RMSE=  5.14 bps   MAE=  2.24 bps   R²=+0.9483
+  gnn        (with lag)           RMSE= 12.35 bps   MAE=  7.75 bps   R²=+0.7011
+  ridge + gnn (opt3 blend)        RMSE=  5.38 bps   MAE=  2.18 bps   R²=+0.9433
+  xgboost + gnn (opt3 blend)      RMSE=  5.14 bps   MAE=  2.24 bps   R²=+0.9483
+
+Saved blend predictions to data/opt3_predictions.parquet

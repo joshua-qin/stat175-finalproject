@@ -1,0 +1,25 @@
+# Large data files
+data/*.parquet
+data/graphs/
+
+# LaTeX build artifacts
+*.aux
+slides.log
+*.nav
+*.out
+*.snm
+*.toc
+*.synctex.gz
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# Claude internal
+.claude/

@@ -1,0 +1,53 @@
+split
+cal       95170
+test      92527
+train    314172
+Splits: train=314,172, cal=95,170, test=92,527
+Test residual std (= predict-zero RMSE): 22.08 bps
+
+
+=== predict-zero ===
+  test      RMSE= 22.21 bps   MAE= 15.33 bps   R²=-0.0118
+
+=== Ridge ===
+  train     RMSE=  7.73 bps   MAE=  4.13 bps   R²=+0.9033
+  cal       RMSE=  6.19 bps   MAE=  3.42 bps   R²=+0.9230
+  test      RMSE=  6.35 bps   MAE=  3.63 bps   R²=+0.9173
+
+=== XGBoost (with lag) ===
+  best iteration: 498
+  train     RMSE=  6.12 bps   MAE=  3.66 bps   R²=+0.9394
+  cal       RMSE=  5.79 bps   MAE=  3.34 bps   R²=+0.9328
+  test      RMSE=  6.03 bps   MAE=  3.58 bps   R²=+0.9254
+
+=== XGBoost (no lag) ===
+  best iteration: 499
+  train     RMSE= 12.48 bps   MAE=  8.68 bps   R²=+0.7481
+  cal       RMSE= 12.82 bps   MAE=  8.99 bps   R²=+0.6696
+  test      RMSE= 14.04 bps   MAE=  9.70 bps   R²=+0.5959
+
+=== Top 10 features (with lag) ===
+residual_lag1              0.683791
+spread_lag1                0.083965
+sec_Finance                0.072093
+benchmark                  0.039736
+sec_Manufacturing          0.012099
+log_mcap                   0.009461
+rating_num                 0.009376
+sec_Unknown                0.008249
+sec_Mining/Construction    0.007905
+sec_Trade                  0.007869
+
+=== Top 10 features (no lag) ===
+sec_Finance              0.184304
+sec_Unknown              0.090324
+log_mcap                 0.089045
+sec_Trade                0.077719
+sec_Manufacturing        0.066965
+sec_PublicAdmin          0.060657
+sec_TransportUtilComm    0.058324
+rating_num               0.052909
+years_to_mat             0.045096
+benchmark                0.044683
+
+Saved 501,869 predictions to data/baseline_predictions.parquet

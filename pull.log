@@ -1,0 +1,20 @@
+Enter your WRDS username [jqin]:WRDS recommends setting up a .pgpass file.
+Create .pgpass file now [y/n]?: Created .pgpass file successfully.
+You can create this file yourself at any time with the create_pgpass_file() function.
+Loading library list...
+Done
+Universe: 13,289 bonds
+After IG filter: 8,085 bonds
+Daily trade obs: 505,982
+Dropped 337 outlier obs (0.1%)
+Dropped 3,776 residual-tail obs (0.7%)
+Final panel: 501,869 rows, 5684 bonds, 128 days
+         g_spread   benchmark    residual
+count    501869.0    501869.0    501869.0
+mean    89.360364   86.287381    3.072983
+std     43.765408   35.685298   23.905386
+min    -49.773159  -14.457034 -135.632509
+25%     59.792522   62.071176  -11.260414
+50%     85.063035   83.854916         0.0
+75%    112.742886  107.059623   13.637286
+max    636.579165  636.579165  149.915769

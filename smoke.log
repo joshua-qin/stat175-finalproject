@@ -1,0 +1,21 @@
+Enter your WRDS username [jqin]:WRDS recommends setting up a .pgpass file.
+Create .pgpass file now [y/n]?: Created .pgpass file successfully.
+You can create this file yourself at any time with the create_pgpass_file() function.
+Loading library list...
+Done
+Universe: 14,006 bonds
+After IG filter: 8,230 bonds
+Daily trade obs: 36,311
+Dropped 21 outlier obs (0.1%)
+/Users/jqin/stat175 fproject/pull_data.py:182: FutureWarning: The default of observed=False is deprecated and will be changed to True in a future version of pandas. Pass observed=False to retain current behavior or observed=True to adopt the future default and silence this warning.
+  panel["benchmark"] = (panel.groupby(["date", "rating", "mat_bucket"])
+Final panel: 36,290 rows, 5440 bonds, 9 days
+         g_spread   benchmark    residual
+count     36290.0     36290.0     36290.0
+mean   100.219173   93.356991    6.862182
+std     60.707186   37.950488   45.113318
+min     -47.48871   -8.593154 -252.277735
+25%     64.368432   68.878833  -13.932982
+50%     91.801933   86.562535         0.0
+75%    122.996168   114.94425   18.448781
+max    743.475892  433.588795  597.859227
