@@ -1,0 +1,26 @@
+Device: mps
+Snapshots: train=16 cal=5 test=5
+
+=== CF-GNN (ridge_corr) ===
+  epoch   1  cal_nll=2.0750
+  epoch   5  cal_nll=1.9718
+  epoch  10  cal_nll=1.9168
+  epoch  15  cal_nll=1.9083
+  epoch  20  cal_nll=1.9461
+  early stop at epoch 23 (best cal_nll=1.9083)
+  cal scores: n=25738, q_hat=0.939
+  TEST coverage=0.9078  median_width=8.69 bps  mean_width=9.63 bps
+
+=== CF-GNN (xgb_corr) ===
+  epoch   1  cal_nll=2.0325
+  epoch   5  cal_nll=1.9546
+  epoch  10  cal_nll=2.2072
+  epoch  15  cal_nll=1.9787
+  early stop at epoch 15 (best cal_nll=1.9321)
+  cal scores: n=25738, q_hat=0.974
+  TEST coverage=0.8834  median_width=8.24 bps  mean_width=8.64 bps
+
+=== CF-GNN summary (alpha=0.10) ===
+          method  coverage  median_width  mean_width    q_hat
+cfgnn_ridge_corr  0.907775      8.687693    9.631402 0.939113
+  cfgnn_xgb_corr  0.883377      8.237145    8.641122 0.973887
