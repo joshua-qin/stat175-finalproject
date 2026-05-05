@@ -1,25 +1,3 @@
-"""
-Phase 4: train GNN on weekly snapshot graphs.
-
-Architecture: 2-layer GraphConv (uses edge weights), MSE loss on residuals.
-Same time-based split as Phase 3.
-
-Trains three flavors (all with lag):
-  withlag          : standard GNN, predicts residual directly
-  ridge_correction : GNN predicts (residual - ridge_pred); output = ridge_pred + correction
-  xgb_correction   : GNN predicts (residual - xgb_pred);  output = xgb_pred  + correction
-
-For the correction variants, ridge/xgb predictions are a hard-wired additive
-term in the final output — they never pass through message passing and cannot
-be corrupted by neighbor averaging. If the GNN learns nothing, correction → 0
-and the output collapses to the base model, guaranteeing at least base-model
-performance on train.
-
-Outputs:
-  data/gnn_predictions.parquet  (cusip, snapshot, split, residual_true,
-                                  gnn_pred, ridge_gnn_pred, xgb_gnn_pred)
-"""
-
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -29,7 +7,7 @@ from torch_geometric.nn import GraphConv
 from torch_geometric.data import Data
 from sklearn.preprocessing import StandardScaler
 
-DATA   = Path(__file__).parent / "data"
+DATA   = Path(__file__).resolve().parent.parent / "data"
 GRAPHS = DATA / "graphs"
 
 DEVICE = torch.device(
@@ -37,15 +15,11 @@ DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else
     "cpu"
 )
-print(f"Device: {DEVICE}")
+print(f"device: {DEVICE}")
 
 torch.manual_seed(0)
 np.random.seed(0)
 
-
-# ---------------------------------------------------------------------------
-# 1. Splits
-# ---------------------------------------------------------------------------
 
 summary = pd.read_parquet(GRAPHS / "_summary.parquet").sort_values("snapshot")
 snaps = summary.snapshot.tolist()
@@ -55,12 +29,8 @@ CAL_END   = "2024-05-27"
 train_snaps = [s for s in snaps if s <= TRAIN_END]
 cal_snaps   = [s for s in snaps if TRAIN_END < s <= CAL_END]
 test_snaps  = [s for s in snaps if s > CAL_END]
-print(f"Snapshots: train={len(train_snaps)}, cal={len(cal_snaps)}, test={len(test_snaps)}")
+print(f"snapshots train={len(train_snaps)} cal={len(cal_snaps)} test={len(test_snaps)}")
 
-
-# ---------------------------------------------------------------------------
-# 2. Feature setup
-# ---------------------------------------------------------------------------
 
 NUMERIC_WITHLAG = [
     "years_to_mat", "coupon", "rating_num",
@@ -75,10 +45,6 @@ SECTORS = ["Manufacturing", "Finance", "TransportUtilComm", "Services",
 TARGET = "residual"
 
 
-# ---------------------------------------------------------------------------
-# 2b. Weekly baseline predictions for correction targets
-# ---------------------------------------------------------------------------
-
 _base = pd.read_parquet(DATA / "baseline_predictions.parquet")
 _base["snapshot"] = pd.to_datetime(_base["date"]).dt.to_period("W-MON").dt.start_time
 weekly_base = (
@@ -88,10 +54,6 @@ weekly_base = (
 )
 weekly_base["snapshot"] = pd.to_datetime(weekly_base["snapshot"])
 
-
-# ---------------------------------------------------------------------------
-# 3. Data loading helpers
-# ---------------------------------------------------------------------------
 
 def build_X(nodes, numeric_cols, fill, scaler):
     num = nodes[numeric_cols].fillna(fill).values
@@ -115,12 +77,6 @@ def fit_scaler(snap_list, numeric_cols):
 
 
 def load_snapshot(snap, numeric_cols, fill, scaler, correction_col=None):
-    """Load a weekly snapshot graph.
-
-    If correction_col is given (e.g. 'ridge_pred'), the training target becomes
-    (true_residual - base_pred) and the base_pred array is returned separately
-    so the caller can add it back at inference time.
-    """
     snap_str = pd.Timestamp(snap).strftime("%Y-%m-%d")
     nodes = pd.read_parquet(GRAPHS / f"nodes_{snap_str}.parquet")
     edges = pd.read_parquet(GRAPHS / f"edges_{snap_str}.parquet")
@@ -150,12 +106,7 @@ def load_snapshot(snap, numeric_cols, fill, scaler, correction_col=None):
     return data, nodes.cusip.values, y_true, base_pred
 
 
-# ---------------------------------------------------------------------------
-# 4. Model
-# ---------------------------------------------------------------------------
-
 class BondGNN(torch.nn.Module):
-    """2-layer GraphConv with LayerNorm + a linear skip connection."""
     def __init__(self, in_dim, hidden_dim=128, dropout=0.2):
         super().__init__()
         self.conv1 = GraphConv(in_dim, hidden_dim)
@@ -173,22 +124,12 @@ class BondGNN(torch.nn.Module):
         return (self.head(h) + self.skip(x)).squeeze(-1)
 
 
-# ---------------------------------------------------------------------------
-# 5. Train / eval one flavor
-# ---------------------------------------------------------------------------
-
 def train_one(label, numeric_cols, n_epochs=75, lr=5e-4, weight_decay=1e-4,
               correction_col=None):
-    """Train one GNN variant.
-
-    correction_col: if set, GNN predicts (residual - base_pred) and base_pred
-                    is added back at inference so the reported metric is on
-                    the original residual scale.
-    """
-    print(f"\n=== GNN ({label}) ===")
+    print(f"\ngnn ({label})")
     fill, scaler = fit_scaler(train_snaps, numeric_cols)
     in_dim = len(numeric_cols) + len(SECTORS)
-    print(f"  in_dim = {in_dim} ({len(numeric_cols)} numeric + {len(SECTORS)} sectors)")
+    print(f"  in_dim={in_dim}")
 
     cache = {}
     for s in snaps:
@@ -200,7 +141,7 @@ def train_one(label, numeric_cols, n_epochs=75, lr=5e-4, weight_decay=1e-4,
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     best_cal = float("inf")
-    best_state = None
+    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     patience = 8
     bad = 0
 
@@ -231,7 +172,7 @@ def train_one(label, numeric_cols, n_epochs=75, lr=5e-4, weight_decay=1e-4,
         cal_rmse = float(np.sqrt(cal_sse / cal_n))
 
         if epoch % 5 == 0 or epoch == 1:
-            print(f"  epoch {epoch:3d}  train_rmse={train_rmse:6.2f}   cal_rmse={cal_rmse:6.2f}")
+            print(f"  epoch {epoch:3d}  train_rmse={train_rmse:6.2f}  cal_rmse={cal_rmse:6.2f}")
 
         if cal_rmse < best_cal - 1e-3:
             best_cal = cal_rmse
@@ -240,7 +181,7 @@ def train_one(label, numeric_cols, n_epochs=75, lr=5e-4, weight_decay=1e-4,
         else:
             bad += 1
             if bad >= patience:
-                print(f"  early stop at epoch {epoch} (best cal_rmse={best_cal:.2f})")
+                print(f"  early stop at epoch {epoch} (best_cal={best_cal:.2f})")
                 break
 
     model.load_state_dict(best_state)
@@ -267,18 +208,14 @@ def train_one(label, numeric_cols, n_epochs=75, lr=5e-4, weight_decay=1e-4,
         ss_res = ((sub.residual_true - sub[f"pred_{label}"]) ** 2).sum()
         ss_tot = ((sub.residual_true - sub.residual_true.mean()) ** 2).sum()
         r2 = 1 - ss_res / ss_tot
-        print(f"  {sp:5s}  RMSE={rmse:6.2f} bps   MAE={mae:6.2f} bps   R²={r2:+.4f}")
+        print(f"  {sp:5s}  RMSE={rmse:6.2f}  MAE={mae:6.2f}  R2={r2:+.4f}")
 
     return df
 
 
-# ---------------------------------------------------------------------------
-# 6. Run all three flavors and merge
-# ---------------------------------------------------------------------------
-
 df_gnn       = train_one("withlag",         NUMERIC_WITHLAG)
 df_ridge_gnn = train_one("ridge_gnn",       NUMERIC_WITHLAG, correction_col="ridge_pred")
-df_xgb_gnn   = train_one("xgb_gnn",        NUMERIC_WITHLAG, correction_col="xgb_pred")
+df_xgb_gnn   = train_one("xgb_gnn",         NUMERIC_WITHLAG, correction_col="xgb_pred")
 
 out = (df_gnn
        .merge(df_ridge_gnn[["cusip", "snapshot", "pred_ridge_gnn"]],
@@ -291,4 +228,4 @@ out = out.rename(columns={"pred_withlag":   "gnn_pred",
                            "pred_xgb_gnn":   "xgb_gnn_pred"})
 
 out.to_parquet(DATA / "gnn_predictions.parquet")
-print(f"\nSaved {len(out):,} predictions to data/gnn_predictions.parquet")
+print(f"\nwrote {len(out):,} rows to gnn_predictions.parquet")

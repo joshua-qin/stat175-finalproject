@@ -117,8 +117,8 @@ Find optimal α on the cal set: `final = α · base_pred + (1−α) · gnn_pred`
 | Approach | Works? | Why |
 |----------|--------|-----|
 | Option 1: residual correction | ✓ Small but consistent gain | GNN anchored to base prediction; finds systematic issuer-level errors |
-| Option 2: late fusion | ✗ Reverts to GNN performance | Head fails to learn base_pred weight; no guarantee |
-| Option 3: linear blend | ✗ Degenerates (α=1) | GNN has no orthogonal signal over base models |
+| Option 2: late fusion | Reverts to GNN performance | Head fails to learn base_pred weight; no guarantee |
+| Option 3: linear blend | Degenerates (α=1) | GNN has no orthogonal signal over base models |
 
 **Best overall model: XGBoost + GNN Option 1 (RMSE = 5.10 bps, R² = +0.9491)**
 
@@ -130,14 +130,14 @@ All experiments use Ridge + GNN Option 1 (residual correction) with the standard
 
 | Graph variant | Ridge+GNN RMSE | Δ bps |
 |---------------|----------------|-------|
-| **Issuer-only** | **5.3062** | **+0.076 ★** |
-| Issuer + kNN-5 | 5.3379 | +0.045 ★ |
-| Baseline (issuer + kNN-15) | 5.3524 | +0.030 ★ |
-| Issuer + kNN-15 richer features | 5.3561 | +0.026 ★ |
-| kNN-only (k=15) | 5.3632 | +0.019 ★ |
-| Issuer + kNN-30 | 5.3655 | +0.017 ★ |
-| Peer-group (rating × mat\_bucket) | 5.3733 | +0.009 ★ |
-| Random (k=15, control) | 5.3962 | −0.014 ✗ |
+| **Issuer-only** | **5.3062** | **+0.076** |
+| Issuer + kNN-5 | 5.3379 | +0.045 |
+| Baseline (issuer + kNN-15) | 5.3524 | +0.030 |
+| Issuer + kNN-15 richer features | 5.3561 | +0.026 |
+| kNN-only (k=15) | 5.3632 | +0.019 |
+| Issuer + kNN-30 | 5.3655 | +0.017 |
+| Peer-group (rating × mat\_bucket) | 5.3733 | +0.009 |
+| Random (k=15, control) | 5.3962 | −0.014 |
 
 **Findings**:
 - **Issuer-only edges are best.** Bonds from the same issuer share credit quality, covenant structure, and sector exposure — Ridge's errors on one bond from issuer X are correlated with errors on other bonds from X. The graph exploits this.
@@ -156,10 +156,10 @@ All use issuer-only edges (best graph from §5) and Ridge + GNN Option 1.
 
 | Architecture | Test RMSE | Δ vs Ridge |
 |---|---|---|
-| **GraphSAGE 2-layer** | **5.2592** | **+0.123 ★** |
-| GraphConv 3-layer (deep) | 5.3060 | +0.077 ★ |
-| GraphConv 2-layer (baseline) | 5.3063 | +0.076 ★ |
-| GAT 2-layer, 4 heads | 5.3243 | +0.058 ★ |
+| **GraphSAGE 2-layer** | **5.2592** | **+0.123** |
+| GraphConv 3-layer (deep) | 5.3060 | +0.077 |
+| GraphConv 2-layer (baseline) | 5.3063 | +0.076 |
+| GAT 2-layer, 4 heads | 5.3243 | +0.058 |
 
 **GraphSAGE wins.** Mean aggregation (SAGEConv) outperforms weighted sum (GraphConv) and attention (GAT). For issuer edges where all bonds are equally relevant, uniform averaging is better than learning differential weights.
 
@@ -167,10 +167,10 @@ All use issuer-only edges (best graph from §5) and Ridge + GNN Option 1.
 
 | Similarity metric | Test RMSE | Δ vs Ridge |
 |---|---|---|
-| **Dot-product kNN** | **5.3234** | **+0.059 ★** |
-| Euclidean kNN (baseline) | 5.3489 | +0.034 ★ |
-| Cosine kNN | 5.3566 | +0.026 ★ |
-| Full-feature cosine kNN | 5.3589 | +0.024 ★ |
+| **Dot-product kNN** | **5.3234** | **+0.059** |
+| Euclidean kNN (baseline) | 5.3489 | +0.034 |
+| Cosine kNN | 5.3566 | +0.026 |
+| Full-feature cosine kNN | 5.3589 | +0.024 |
 
 **Dot-product similarity works best.** It rewards bonds that are large in the same absolute feature directions (e.g., high rating AND long maturity), unlike cosine which only captures angular alignment. Using the full 15-feature vector for cosine similarity (rather than just rating/maturity/sector) does not help — more features add noise to neighbor selection.
 
@@ -178,8 +178,8 @@ All use issuer-only edges (best graph from §5) and Ridge + GNN Option 1.
 
 | Method | Test RMSE | Δ vs Ridge |
 |---|---|---|
-| **Issuer-aggregate features** | **5.2045** | **+0.178 ★** |
-| Node2Vec embeddings (dim=32) | 5.3334 | +0.049 ★ |
+| **Issuer-aggregate features** | **5.2045** | **+0.178** |
+| Node2Vec embeddings (dim=32) | 5.3334 | +0.049 |
 
 **Issuer-aggregate features are the single best result of all experiments.** Adding three new node features — mean same-issuer `spread_lag1`, mean same-issuer `residual_lag1`, and co-issuer bond count — gives a gain of 0.178 bps over Ridge, larger than any GNN architecture or graph construction change.
 
@@ -197,12 +197,12 @@ Model: GraphSAGE + issuer-only edges + Ridge residual correction. Evaluated on t
 
 | Sector | n | Ridge RMSE | Ridge+GNN RMSE | Δ |
 |--------|---|-----------|----------------|---|
-| TransportUtilComm | 6,386 | 5.662 | 5.477 | **+0.185 ★** |
-| Manufacturing | 7,700 | 5.347 | 5.204 | **+0.142 ★** |
-| Finance | 6,217 | 5.598 | 5.487 | +0.110 ★ |
-| Services | 1,634 | 4.166 | 4.095 | +0.070 ★ |
-| Trade | 1,986 | 3.989 | 3.969 | +0.020 ★ |
-| Mining/Construction | 1,214 | 6.862 | 6.857 | +0.005 ★ |
+| TransportUtilComm | 6,386 | 5.662 | 5.477 | **+0.185** |
+| Manufacturing | 7,700 | 5.347 | 5.204 | **+0.142** |
+| Finance | 6,217 | 5.598 | 5.487 | +0.110 |
+| Services | 1,634 | 4.166 | 4.095 | +0.070 |
+| Trade | 1,986 | 3.989 | 3.969 | +0.020 |
+| Mining/Construction | 1,214 | 6.862 | 6.857 | +0.005 |
 
 The GNN helps most in **TransportUtilComm** and **Manufacturing** — sectors with large multi-bond issuers (utilities, railroads, industrials) where the issuer-level error correlation is strongest.
 
@@ -210,10 +210,10 @@ The GNN helps most in **TransportUtilComm** and **Manufacturing** — sectors wi
 
 | Rating tier | n | Ridge RMSE | Ridge+GNN RMSE | Δ |
 |-------------|---|-----------|----------------|---|
-| BBB / BBB− (9–11) | 9,049 | 6.213 | 5.993 | **+0.220 ★** |
-| A− / BBB+ (6–8) | 13,156 | 4.695 | 4.616 | +0.079 ★ |
-| AAA–A (≤5) | 3,417 | 3.915 | 3.882 | +0.033 ★ |
-| BB+ and below (>11) | 31 | 2.021 | 2.126 | −0.105 ✗ |
+| BBB / BBB− (9–11) | 9,049 | 6.213 | 5.993 | **+0.220** |
+| A− / BBB+ (6–8) | 13,156 | 4.695 | 4.616 | +0.079 |
+| AAA–A (≤5) | 3,417 | 3.915 | 3.882 | +0.033 |
+| BB+ and below (>11) | 31 | 2.021 | 2.126 | −0.105 |
 
 The GNN helps most for **BBB/BBB− bonds** — the heart of the IG market with the most spread volatility and issuer-level dispersion. High-quality (AAA–A) bonds are already well-predicted by Ridge. The tiny BB+ bucket (31 bonds) is too sparse to generalize.
 
@@ -221,9 +221,9 @@ The GNN helps most for **BBB/BBB− bonds** — the heart of the IG market with 
 
 | Maturity | n | Ridge RMSE | Ridge+GNN RMSE | Δ |
 |----------|---|-----------|----------------|---|
-| Long (≥10y) | 10,118 | 5.475 | 5.310 | **+0.164 ★** |
-| Medium (5–10y) | 6,656 | 4.604 | 4.457 | +0.147 ★ |
-| Short (<5y) | 9,130 | 5.790 | 5.705 | +0.086 ★ |
+| Long (≥10y) | 10,118 | 5.475 | 5.310 | **+0.164** |
+| Medium (5–10y) | 6,656 | 4.604 | 4.457 | +0.147 |
+| Short (<5y) | 9,130 | 5.790 | 5.705 | +0.086 |
 
 Longer-maturity bonds benefit more. Long-dated bonds from the same issuer tend to be more correlated in their mispricing (duration exposure, convexity, treasury sensitivity are shared).
 

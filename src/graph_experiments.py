@@ -1,21 +1,3 @@
-"""
-Graph construction experiments.
-
-Keeps Ridge as a fixed baseline (doesn't depend on the graph).
-For each graph variant, trains Ridge+GNN (Option 1: residual correction)
-and reports test RMSE for both Ridge and Ridge+GNN.
-
-Graph variants:
-  baseline    : issuer-pairs + k-NN(15) in (rating, log-mat, sector×3)   [current]
-  issuer_only : only same-issuer edges
-  knn_only    : only k-NN(15), no issuer edges
-  k5          : issuer + k-NN(5)   — tighter neighborhood
-  k30         : issuer + k-NN(30)  — broader neighborhood
-  richer_knn  : issuer + k-NN(15) adding coupon + log-benchmark to feature space
-  peer_group  : connect all bonds with same (rating_bucket, mat_bucket)
-  random      : random graph matched to baseline edge density (control)
-"""
-
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -26,7 +8,7 @@ from torch_geometric.data import Data
 from sklearn.preprocessing import StandardScaler
 from sklearn.neighbors import NearestNeighbors
 
-DATA   = Path(__file__).parent / "data"
+DATA   = Path(__file__).resolve().parent.parent / "data"
 GRAPHS = DATA / "graphs"
 
 DEVICE = torch.device(
@@ -38,9 +20,6 @@ DEVICE = torch.device(
 torch.manual_seed(0)
 np.random.seed(42)
 
-# ---------------------------------------------------------------------------
-# Splits & shared config
-# ---------------------------------------------------------------------------
 
 summary = pd.read_parquet(GRAPHS / "_summary.parquet").sort_values("snapshot")
 snaps = summary.snapshot.tolist()
@@ -61,7 +40,6 @@ SECTORS = ["Manufacturing", "Finance", "TransportUtilComm", "Services",
            "Agriculture"]
 TARGET = "residual"
 
-# Ridge predictions (weekly-aggregated) — fixed across all graph experiments
 _base = pd.read_parquet(DATA / "baseline_predictions.parquet")
 _base["snapshot"] = pd.to_datetime(_base["date"]).dt.to_period("W-MON").dt.start_time
 weekly_ridge = (
@@ -70,7 +48,7 @@ weekly_ridge = (
 )
 weekly_ridge["snapshot"] = pd.to_datetime(weekly_ridge["snapshot"])
 
-# Precompute scaler/fill once (features are the same for all graph variants)
+
 def fit_scaler():
     parts = []
     for s in train_snaps:
@@ -82,17 +60,13 @@ def fit_scaler():
 
 FILL, SCALER = fit_scaler()
 
-# Ridge RMSE on test (doesn't change across experiments)
+
 all_preds = pd.read_parquet(DATA / "all_weekly_predictions.parquet")
 test_df = all_preds[all_preds.split == "test"]
 RIDGE_TEST_RMSE = float(np.sqrt(((test_df.ridge_pred - test_df.residual_true) ** 2).mean()))
 RIDGE_TEST_MAE  = float((test_df.ridge_pred - test_df.residual_true).abs().mean())
-print(f"Ridge test RMSE (fixed): {RIDGE_TEST_RMSE:.4f} bps  MAE: {RIDGE_TEST_MAE:.4f} bps\n")
+print(f"ridge test RMSE: {RIDGE_TEST_RMSE:.4f} bps  MAE: {RIDGE_TEST_MAE:.4f} bps")
 
-
-# ---------------------------------------------------------------------------
-# Edge builders — take a nodes DataFrame, return (src, dst, weight) arrays
-# ---------------------------------------------------------------------------
 
 def _issuer_edges(nodes):
     rows = []
@@ -109,25 +83,7 @@ def _issuer_edges(nodes):
     return np.array(src), np.array(dst), np.array(w, dtype=np.float32)
 
 
-def _knn_edges(nodes, k, feat_cols, weights=(1.0,)):
-    """k-NN edges in the space defined by feat_cols (pre-scaled by weights)."""
-    X = nodes[feat_cols].fillna(nodes[feat_cols].median()).values * np.array(weights)
-    k_eff = min(k + 1, len(nodes))
-    nn = NearestNeighbors(n_neighbors=k_eff, metric="euclidean").fit(X)
-    dists, idxs = nn.kneighbors(X)
-    rows = []
-    for src in range(len(nodes)):
-        for d, dst in zip(dists[src, 1:], idxs[src, 1:]):
-            a, b = (src, dst) if src < dst else (dst, src)
-            rows.append((a, b, float(np.exp(-d))))
-    if not rows:
-        return np.empty((0,), int), np.empty((0,), int), np.empty((0,), float)
-    src_a, dst_a, w_a = zip(*rows)
-    return np.array(src_a), np.array(dst_a), np.array(w_a, dtype=np.float32)
-
-
 def _merge_edges(e1, e2):
-    """Merge two edge sets, dedup by (src,dst) keeping max weight."""
     s = np.concatenate([e1[0], e2[0]])
     d = np.concatenate([e1[1], e2[1]])
     w = np.concatenate([e1[2], e2[2]])
@@ -229,7 +185,6 @@ def edges_k30(nodes):
 
 
 def edges_richer_knn(nodes):
-    """Add coupon and log-benchmark to the k-NN feature space."""
     ie = _issuer_edges(nodes)
     feat = pd.DataFrame({
         "r":   nodes.rating_num.fillna(nodes.rating_num.median()),
@@ -239,7 +194,6 @@ def edges_richer_knn(nodes):
                    nodes.benchmark.clip(lower=1.0).median())),
     })
     X = np.hstack([feat.values, _sector_dummies(nodes)]).astype(np.float64)
-    # Normalize each column so no single feature dominates
     X = (X - X.mean(axis=0)) / (X.std(axis=0) + 1e-8)
     nn = NearestNeighbors(n_neighbors=min(16, len(nodes)), metric="euclidean").fit(X)
     dists, idxs = nn.kneighbors(X)
@@ -255,8 +209,6 @@ def edges_richer_knn(nodes):
 
 
 def edges_peer_group(nodes):
-    """Connect all bonds in the same (rating_bucket, mat_bucket) — the exact
-    peer group used to compute the residual target."""
     bins   = [0, 2, 5, 10, 20, 100]
     labels = ["0-2", "2-5", "5-10", "10-20", "20+"]
     mat_b  = pd.cut(nodes.years_to_mat, bins=bins, labels=labels).astype(str)
@@ -277,7 +229,6 @@ def edges_peer_group(nodes):
 
 
 def edges_random(nodes, k=15):
-    """Random graph: ~k random neighbors per node. Control experiment."""
     rng = np.random.default_rng(seed=42)
     n = len(nodes)
     rows = set()
@@ -293,10 +244,6 @@ def edges_random(nodes, k=15):
     w = np.ones(len(s), dtype=np.float32)
     return np.array(s), np.array(d), w
 
-
-# ---------------------------------------------------------------------------
-# GNN model (same as Option 1)
-# ---------------------------------------------------------------------------
 
 class BondGNN(torch.nn.Module):
     def __init__(self, in_dim, hidden_dim=128, dropout=0.2):
@@ -316,16 +263,11 @@ class BondGNN(torch.nn.Module):
         return (self.head(h) + self.skip(x)).squeeze(-1)
 
 
-# ---------------------------------------------------------------------------
-# Build PyG Data object from a nodes df + edge builder
-# ---------------------------------------------------------------------------
-
 def make_data(snap, edge_fn):
     snap_str = pd.Timestamp(snap).strftime("%Y-%m-%d")
     nodes = pd.read_parquet(GRAPHS / f"nodes_{snap_str}.parquet")
     nodes = nodes.reset_index(drop=True)
 
-    # Node features
     num = nodes[NUMERIC_WITHLAG].fillna(FILL).values
     sec = np.zeros((len(nodes), len(SECTORS)), dtype=np.float32)
     nodes_sec = nodes.sector.fillna("Unknown").values
@@ -335,17 +277,14 @@ def make_data(snap, edge_fn):
 
     y_true = nodes[TARGET].values.astype(np.float32)
 
-    # Ridge correction target
     snap_ts = pd.Timestamp(snap)
     sub = weekly_ridge.loc[weekly_ridge.snapshot == snap_ts, ["cusip", "ridge_pred"]]
     nodes = nodes.merge(sub, on="cusip", how="left")
     base_pred = nodes["ridge_pred"].fillna(0).values.astype(np.float32)
     y_train = y_true - base_pred
 
-    # Edges from the chosen builder
     src, dst, w = edge_fn(nodes)
     if len(src) == 0:
-        # fallback: self-loops so GraphConv doesn't crash on isolated nodes
         src = np.arange(len(nodes))
         dst = np.arange(len(nodes))
         w   = np.ones(len(nodes), dtype=np.float32)
@@ -362,29 +301,25 @@ def make_data(snap, edge_fn):
     return data, nodes.cusip.values, y_true, base_pred
 
 
-# ---------------------------------------------------------------------------
-# Train Ridge+GNN for one graph variant
-# ---------------------------------------------------------------------------
-
 def run_experiment(label, edge_fn, n_epochs=60, lr=5e-4, weight_decay=1e-4,
                    patience=6):
-    print(f"\n--- {label} ---")
+    print(f"\n{label}")
     in_dim = len(NUMERIC_WITHLAG) + len(SECTORS)
 
-    # Pre-build all snapshot graphs
     cache = {}
     for s in snaps:
         d, cusips, y_true, base_pred = make_data(s, edge_fn)
         cache[s] = (d.to(DEVICE), cusips, y_true, base_pred)
-        n_edges = d.edge_index.shape[1] // 2
     snap_ex = snaps[0]
-    print(f"  nodes/snap≈{cache[snap_ex][0].x.shape[0]}  "
-          f"edges/snap≈{cache[snap_ex][0].edge_index.shape[1]//2}")
+    print(f"  nodes/snap~{cache[snap_ex][0].x.shape[0]}  "
+          f"edges/snap~{cache[snap_ex][0].edge_index.shape[1]//2}")
 
     model = BondGNN(in_dim).to(DEVICE)
     opt   = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    best_cal, best_state, bad = float("inf"), None, 0
+    best_cal = float("inf")
+    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    bad = 0
     _train = list(train_snaps)
 
     for epoch in range(1, n_epochs + 1):
@@ -441,40 +376,23 @@ def run_experiment(label, edge_fn, n_epochs=60, lr=5e-4, weight_decay=1e-4,
             n_train   += len(y_true)
         train_rmse = float(np.sqrt(sse_train / n_train))
 
-    print(f"  train RMSE: {train_rmse:.4f} bps")
-    print(f"  test  RMSE: {test_rmse:.4f} bps  (Ridge baseline: {RIDGE_TEST_RMSE:.4f})")
+    print(f"  train RMSE: {train_rmse:.4f}  test RMSE: {test_rmse:.4f}  (ridge {RIDGE_TEST_RMSE:.4f})")
     return train_rmse, test_rmse
 
 
-# ---------------------------------------------------------------------------
-# Run all experiments
-# ---------------------------------------------------------------------------
-
 experiments = [
-    ("baseline (issuer + kNN-15)",      edges_baseline),
-    ("issuer-only",                     edges_issuer_only),
-    ("kNN-only (k=15)",                 edges_knn_only),
-    ("issuer + kNN-5",                  edges_k5),
-    ("issuer + kNN-30",                 edges_k30),
-    ("issuer + kNN-15 richer features", edges_richer_knn),
+    ("baseline (issuer + kNN-15)",       edges_baseline),
+    ("issuer-only",                      edges_issuer_only),
+    ("kNN-only (k=15)",                  edges_knn_only),
+    ("issuer + kNN-5",                   edges_k5),
+    ("issuer + kNN-30",                  edges_k30),
+    ("issuer + kNN-15 richer features",  edges_richer_knn),
     ("peer-group (rating x mat_bucket)", edges_peer_group),
-    ("random (k=15, control)",          edges_random),
+    ("random (k=15, control)",           edges_random),
 ]
 
-# Pre-filled results from first run (epochs cut short by error)
-results = [
-    {"graph": "baseline (issuer + kNN-15)",      "ridge_test_rmse": RIDGE_TEST_RMSE, "ridge_gnn_train_rmse": 6.6272, "ridge_gnn_test_rmse": 5.3524, "improvement_bps": RIDGE_TEST_RMSE - 5.3524},
-    {"graph": "issuer-only",                     "ridge_test_rmse": RIDGE_TEST_RMSE, "ridge_gnn_train_rmse": 6.5526, "ridge_gnn_test_rmse": 5.3062, "improvement_bps": RIDGE_TEST_RMSE - 5.3062},
-    {"graph": "kNN-only (k=15)",                 "ridge_test_rmse": RIDGE_TEST_RMSE, "ridge_gnn_train_rmse": 6.6595, "ridge_gnn_test_rmse": 5.3632, "improvement_bps": RIDGE_TEST_RMSE - 5.3632},
-    {"graph": "issuer + kNN-5",                  "ridge_test_rmse": RIDGE_TEST_RMSE, "ridge_gnn_train_rmse": 6.6137, "ridge_gnn_test_rmse": 5.3379, "improvement_bps": RIDGE_TEST_RMSE - 5.3379},
-    {"graph": "issuer + kNN-30",                 "ridge_test_rmse": RIDGE_TEST_RMSE, "ridge_gnn_train_rmse": 6.6796, "ridge_gnn_test_rmse": 5.3655, "improvement_bps": RIDGE_TEST_RMSE - 5.3655},
-]
-remaining = [
-    ("issuer + kNN-15 richer features", edges_richer_knn),
-    ("peer-group (rating x mat_bucket)", edges_peer_group),
-    ("random (k=15, control)",          edges_random),
-]
-for label, edge_fn in remaining:
+results = []
+for label, edge_fn in experiments:
     torch.manual_seed(0)
     np.random.seed(42)
     train_rmse, test_rmse = run_experiment(label, edge_fn)
@@ -484,19 +402,13 @@ for label, edge_fn in remaining:
                     "ridge_gnn_test_rmse": test_rmse,
                     "improvement_bps": RIDGE_TEST_RMSE - test_rmse})
 
-print("\n" + "=" * 75)
-print("RESULTS SUMMARY")
-print("=" * 75)
-print(f"{'Graph variant':<38}  {'Ridge':>7}  {'R+GNN':>7}  {'Δ bps':>7}")
-print("-" * 75)
+
+print("\nresults summary")
+print(f"{'graph':<38}  {'ridge':>7}  {'r+gnn':>7}  {'delta':>7}")
 for r in sorted(results, key=lambda x: x["ridge_gnn_test_rmse"]):
-    delta = r["improvement_bps"]
-    marker = " ★" if delta > 0 else ""
     print(f"  {r['graph']:<36}  {r['ridge_test_rmse']:>7.4f}  "
-          f"{r['ridge_gnn_test_rmse']:>7.4f}  {delta:>+7.4f}{marker}")
-print("-" * 75)
-print("  ★ = Ridge+GNN outperforms Ridge alone")
+          f"{r['ridge_gnn_test_rmse']:>7.4f}  {r['improvement_bps']:>+7.4f}")
 
 df = pd.DataFrame(results)
 df.to_parquet(DATA / "graph_experiment_results.parquet")
-print(f"\nSaved results to data/graph_experiment_results.parquet")
+print(f"\nwrote graph_experiment_results.parquet")

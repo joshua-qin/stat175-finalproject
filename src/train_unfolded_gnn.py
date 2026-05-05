@@ -1,32 +1,3 @@
-"""
-Phase 5c: Davis et al. (ICLR 2025) — Valid Conformal Prediction for Dynamic GNNs.
-
-Implements the bipartite "unfolding" representation:
-
-    A^UNF = [ 0      A          ]
-            [ A^T    0          ]
-    A = [ A^(1) | A^(2) | ... | A^(T) ]   (column concatenation of weekly snapshots)
-
-Rows are n anchor nodes (one per unique bond, identity-only).
-Columns are n*T (bond, week) pairs with their weekly features.
-A standard 2-layer GNN on this bipartite produces an embedding per (bond, week)
-that is exchangeable across cal/test weeks under their assumptions, justifying
-plain split conformal on (bond, week) calibration scores.
-
-We extend their classification result to regression by using the absolute
-residual nonconformity score (the exchangeability argument is task-agnostic;
-only the score function changes).
-
-Inputs:
-  data/graphs/                       weekly snapshot graphs (already per-week)
-  data/baseline_predictions.parquet  optional: ridge/xgb base predictions for
-                                     a residual-correction variant
-
-Outputs:
-  data/unfolded_intervals.parquet    (cusip, snapshot, split, mu, lo, hi)
-  data/unfolded_results.parquet      summary table
-"""
-
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -35,7 +6,7 @@ import torch.nn.functional as F
 from torch_geometric.nn import SAGEConv
 from sklearn.preprocessing import StandardScaler
 
-DATA   = Path(__file__).parent / "data"
+DATA   = Path(__file__).resolve().parent.parent / "data"
 GRAPHS = DATA / "graphs"
 
 ALPHA = 0.10
@@ -47,13 +18,9 @@ DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else
     "cpu"
 )
-print(f"Device: {DEVICE}")
+print(f"device: {DEVICE}")
 torch.manual_seed(0); np.random.seed(0)
 
-
-# ---------------------------------------------------------------------------
-# 1. Splits + features
-# ---------------------------------------------------------------------------
 
 summary = pd.read_parquet(GRAPHS / "_summary.parquet").sort_values("snapshot")
 snaps = summary.snapshot.tolist()
@@ -92,24 +59,11 @@ def feat_matrix(nodes, fill, scaler):
     return np.hstack([scaler.transform(num), sec]).astype(np.float32)
 
 
-# ---------------------------------------------------------------------------
-# 2. Build unfolded bipartite graph
-# ---------------------------------------------------------------------------
-# Node layout in single homogeneous index space:
-#   [0, n_anchors)              : anchor rows (one per unique cusip)
-#   [n_anchors, n_anchors+n_col): column nodes = (cusip, week) pairs
-# Edges (undirected):
-#   For each weekly graph snap_t edge (i, j):
-#       anchor_i  --  col_(j, t)
-#       anchor_j  --  col_(i, t)
-#   Plus self-anchor edges:
-#       anchor_i  --  col_(i, t)        (so every column connects to its row)
-
-print("Building unfolded bipartite graph...")
+print("building unfolded bipartite graph")
 fill, scaler = fit_scaler()
 in_dim = len(NUMERIC) + len(SECTORS)
 
-# Establish anchor index per cusip (union of all bonds across snapshots)
+
 all_cusips = []
 for s in snaps:
     n = pd.read_parquet(GRAPHS / f"nodes_{pd.Timestamp(s).strftime('%Y-%m-%d')}.parquet")
@@ -117,15 +71,14 @@ for s in snaps:
 unique_cusips = np.unique(np.concatenate(all_cusips))
 cusip_to_anchor = {c: i for i, c in enumerate(unique_cusips)}
 n_anchors = len(unique_cusips)
-print(f"  unique bonds (anchors): {n_anchors:,}")
+print(f"  anchors: {n_anchors:,}")
 
-# Column nodes: enumerate (cusip, snap) pairs in canonical order, store features
-col_rows = []      # (cusip, snap, split, y, base_ridge, base_xgb)
+
+col_rows = []
 col_feats = []
 edges_src = []
 edges_dst = []
 
-# Optional: fold in base predictions for residual-correction variant
 _base = pd.read_parquet(DATA / "baseline_predictions.parquet")
 _base["snapshot"] = pd.to_datetime(_base["date"]).dt.to_period("W-MON").dt.start_time
 weekly_base = (_base.groupby(["cusip", "snapshot"], as_index=False)
@@ -133,7 +86,7 @@ weekly_base = (_base.groupby(["cusip", "snapshot"], as_index=False)
                          xgb_pred  =("xgb_pred",   "mean")))
 weekly_base["snapshot"] = pd.to_datetime(weekly_base["snapshot"])
 
-col_offset = n_anchors  # column nodes start here
+col_offset = n_anchors
 
 for s in snaps:
     snap_str = pd.Timestamp(s).strftime("%Y-%m-%d")
@@ -144,7 +97,6 @@ for s in snaps:
     nodes = nodes.merge(bb, on="cusip", how="left")
 
     X = feat_matrix(nodes, fill, scaler)
-    # Local row index (within this snapshot) -> global column index
     local_to_col = np.arange(len(nodes)) + col_offset
 
     split = ("train" if s <= TRAIN_END
@@ -158,17 +110,14 @@ for s in snaps:
         ))
     col_feats.append(X)
 
-    # Bipartite edges: anchor_i <-> col_(j, t) for each weekly edge (i, j)
     for src, dst in zip(edges.src.values, edges.dst.values):
         anchor_i = cusip_to_anchor[nodes.cusip.iloc[src]]
         anchor_j = cusip_to_anchor[nodes.cusip.iloc[dst]]
         col_i = local_to_col[src]
         col_j = local_to_col[dst]
-        # edge (i, j) -> anchor_i ↔ col_j  AND  anchor_j ↔ col_i
         edges_src.extend([anchor_i, col_j, anchor_j, col_i])
         edges_dst.extend([col_j, anchor_i, col_i, anchor_j])
 
-    # Self-anchor edges
     for i in range(len(nodes)):
         anchor_i = cusip_to_anchor[nodes.cusip.iloc[i]]
         col_i = local_to_col[i]
@@ -178,25 +127,21 @@ for s in snaps:
     col_offset += len(nodes)
 
 n_cols = col_offset - n_anchors
-print(f"  column nodes (cusip × week): {n_cols:,}")
+print(f"  columns (cusip x week): {n_cols:,}")
 print(f"  total nodes: {n_anchors + n_cols:,}")
-print(f"  bipartite edges: {len(edges_src):,}")
+print(f"  edges: {len(edges_src):,}")
 
 col_feat_mat = np.vstack(col_feats).astype(np.float32)
 col_df = pd.DataFrame(col_rows, columns=["cusip", "snapshot", "split",
                                           "residual_true", "ridge_pred", "xgb_pred"])
 
-# Build feature tensor for ALL nodes
-# Anchor nodes get zero feature vectors (rely on column features through MP)
 X_all = np.zeros((n_anchors + n_cols, in_dim), dtype=np.float32)
 X_all[n_anchors:] = col_feat_mat
 
 edge_index = np.stack([edges_src, edges_dst]).astype(np.int64)
-print(f"  building tensors...")
 X_all_t = torch.from_numpy(X_all).to(DEVICE)
 edge_index_t = torch.from_numpy(edge_index).to(DEVICE)
 
-# Column-node target tensor (for training/evaluating only column nodes)
 y_col = torch.from_numpy(col_df["residual_true"].values.astype(np.float32)).to(DEVICE)
 ridge_col = torch.from_numpy(col_df["ridge_pred"].values.astype(np.float32)).to(DEVICE)
 xgb_col   = torch.from_numpy(col_df["xgb_pred"].values.astype(np.float32)).to(DEVICE)
@@ -207,12 +152,7 @@ cal_mask   = torch.from_numpy((col_df["split"] == "cal").values).to(DEVICE)
 test_mask  = torch.from_numpy((col_df["split"] == "test").values).to(DEVICE)
 
 
-# ---------------------------------------------------------------------------
-# 3. Unfolded GNN model
-# ---------------------------------------------------------------------------
-
 class UnfoldedGNN(torch.nn.Module):
-    """2-layer GraphSAGE on the unfolded bipartite + linear skip on col features."""
     def __init__(self, in_dim, hidden=64, dropout=0.2):
         super().__init__()
         self.conv1 = SAGEConv(in_dim, hidden, aggr="mean")
@@ -232,24 +172,18 @@ class UnfoldedGNN(torch.nn.Module):
 
 def train_unfolded(label, base_tensor, n_epochs=30, lr=2e-3, weight_decay=1e-4,
                    batch_size=16384):
-    """label: 'standalone' (predict residual) or 'xgb_corr' (predict residual - xgb_pred).
-
-    Each epoch: do many gradient updates by mini-batching the LOSS over training
-    column-nodes. Forward pass still uses the full unfolded graph (preserves the
-    architectural benefit of message passing across weeks via anchor rows).
-    """
-    print(f"\n=== Unfolded GNN ({label}) ===")
+    print(f"\nunfolded gnn ({label})")
     model = UnfoldedGNN(in_dim).to(DEVICE)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    best_cal = float("inf"); best_state = None; bad = 0; patience = 4
+    best_cal = float("inf")
+    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    bad = 0; patience = 4
 
-    # Target = residual (standalone) or residual - base (correction)
     y_target = y_col - base_tensor
-    train_idx_global = torch.where(train_mask)[0]   # indices into y_col / out_col
+    train_idx_global = torch.where(train_mask)[0]
     n_train = train_idx_global.numel()
-    print(f"  n_train_cols={n_train}, mini-batch={batch_size}, "
-          f"steps/epoch={(n_train + batch_size - 1) // batch_size}")
+    print(f"  n_train={n_train}, batch={batch_size}")
 
     for epoch in range(1, n_epochs + 1):
         model.train()
@@ -284,7 +218,7 @@ def train_unfolded(label, base_tensor, n_epochs=30, lr=2e-3, weight_decay=1e-4,
         else:
             bad += 1
             if bad >= patience:
-                print(f"  early stop at epoch {epoch} (best cal_rmse={best_cal:.2f})")
+                print(f"  early stop at epoch {epoch} (best_cal={best_cal:.2f})")
                 break
 
     model.load_state_dict(best_state); model.eval()
@@ -297,14 +231,13 @@ def train_unfolded(label, base_tensor, n_epochs=30, lr=2e-3, weight_decay=1e-4,
     df = col_df.copy()
     df["mu"] = mu_col
 
-    # Split conformal on |y - mu|, n_cal = sum(cal_mask)
     cal = df[df.split == "cal"]
     test = df[df.split == "test"]
     scores = (cal["residual_true"] - cal["mu"]).abs().values
     n = len(scores)
     q_level = min(np.ceil((n + 1) * (1 - ALPHA)) / n, 1.0)
     q = float(np.quantile(scores, q_level, method="higher"))
-    print(f"  cal scores: n={n}, q_hat={q:.3f}")
+    print(f"  cal: n={n}, q_hat={q:.3f}")
 
     test = test.assign(lo=test["mu"] - q, hi=test["mu"] + q)
     cov = float(((test["residual_true"] >= test["lo"]) &
@@ -313,9 +246,8 @@ def train_unfolded(label, base_tensor, n_epochs=30, lr=2e-3, weight_decay=1e-4,
     mean_w = float((test["hi"] - test["lo"]).mean())
     cal_rmse = float(np.sqrt(((cal["residual_true"] - cal["mu"])**2).mean()))
     test_rmse = float(np.sqrt(((test["residual_true"] - test["mu"])**2).mean()))
-    print(f"  CAL  RMSE={cal_rmse:.2f}   TEST RMSE={test_rmse:.2f}")
-    print(f"  TEST coverage={cov:.4f}  median_width={med_w:.2f} bps  "
-          f"mean_width={mean_w:.2f} bps")
+    print(f"  cal RMSE={cal_rmse:.2f}  test RMSE={test_rmse:.2f}")
+    print(f"  test coverage={cov:.4f}  median_w={med_w:.2f}  mean_w={mean_w:.2f}")
 
     df["q_hat"] = q
     df["lo"] = df["mu"] - q
@@ -326,17 +258,13 @@ def train_unfolded(label, base_tensor, n_epochs=30, lr=2e-3, weight_decay=1e-4,
                 "median_width": med_w, "mean_width": mean_w, "q_hat": q}
 
 
-# Two flavors: standalone unfolded GNN and unfolded with xgb correction
 df_std, m_std = train_unfolded("standalone", torch.zeros_like(y_col))
 df_xgb, m_xgb = train_unfolded("xgb_corr",  xgb_col)
 
-# ---------------------------------------------------------------------------
-# 4. Save
-# ---------------------------------------------------------------------------
 
 out = pd.concat([df_std, df_xgb], ignore_index=True)
 out.to_parquet(DATA / "unfolded_intervals.parquet", index=False)
 results = pd.DataFrame([m_std, m_xgb])
-print("\n=== Unfolded GNN summary (alpha=0.10) ===")
+print(f"\nunfolded gnn summary (alpha={ALPHA})")
 print(results.to_string(index=False))
 results.to_parquet(DATA / "unfolded_results.parquet", index=False)

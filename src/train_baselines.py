@@ -1,15 +1,3 @@
-"""
-Phase 3: tabular baselines (ridge, XGBoost, predict-zero).
-
-Time-based split:
-  Train       : 2024-01-02 → 2024-04-22  (weeks 1-16)
-  Calibration : 2024-04-23 → 2024-05-27  (weeks 17-21, for conformal in Phase 5)
-  Test        : 2024-05-28 → 2024-06-28  (weeks 22-26)
-
-Outputs:
-  data/baseline_predictions.parquet  (cusip, date, residual_true, ridge_pred, xgb_pred, split)
-"""
-
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -18,7 +6,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 import xgboost as xgb
 
-DATA = Path(__file__).parent / "data"
+DATA = Path(__file__).resolve().parent.parent / "data"
 panel = pd.read_parquet(DATA / "enriched_panel.parquet")
 
 TRAIN_END = pd.Timestamp("2024-04-22")
@@ -28,12 +16,8 @@ panel["split"] = np.where(
     panel.date <= TRAIN_END, "train",
     np.where(panel.date <= CAL_END, "cal", "test"),
 )
-print(panel.groupby("split").size().rename("n_obs").to_string())
+print(panel.groupby("split").size().rename("n").to_string())
 
-
-# ---------------------------------------------------------------------------
-# Feature setup
-# ---------------------------------------------------------------------------
 
 NUMERIC = [
     "years_to_mat", "coupon", "rating_num",
@@ -45,47 +29,33 @@ NUMERIC = [
 CATEGORICAL = ["sector"]
 TARGET = "residual"
 
-# One-hot sector
 panel = pd.get_dummies(panel, columns=CATEGORICAL, prefix="sec", dummy_na=True)
 sector_cols = [c for c in panel.columns if c.startswith("sec_")]
 FEATURES = NUMERIC + sector_cols
 
-# Drop rows where target is NaN (shouldn't happen, but safety)
 panel = panel.dropna(subset=[TARGET]).reset_index(drop=True)
 
 train = panel[panel.split == "train"]
 cal   = panel[panel.split == "cal"]
 test  = panel[panel.split == "test"]
-print(f"Splits: train={len(train):,}, cal={len(cal):,}, test={len(test):,}")
-print(f"Test residual std (= predict-zero RMSE): {test[TARGET].std():.2f} bps\n")
+print(f"train={len(train):,} cal={len(cal):,} test={len(test):,}")
+print(f"test residual std (predict-zero RMSE): {test[TARGET].std():.2f} bps")
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def metrics(y_true, y_pred, label):
     rmse = np.sqrt(mean_squared_error(y_true, y_pred))
     mae  = mean_absolute_error(y_true, y_pred)
     r2   = r2_score(y_true, y_pred)
-    print(f"  {label:8s}  RMSE={rmse:6.2f} bps   MAE={mae:6.2f} bps   R²={r2:+.4f}")
+    print(f"  {label:8s}  RMSE={rmse:6.2f}  MAE={mae:6.2f}  R2={r2:+.4f}")
     return rmse, mae, r2
 
 
-# ---------------------------------------------------------------------------
-# Model 1: predict-zero (the "do nothing" baseline)
-# ---------------------------------------------------------------------------
-
-print("\n=== predict-zero ===")
+print("\npredict-zero")
 metrics(test[TARGET], np.zeros(len(test)), "test")
 
 
-# ---------------------------------------------------------------------------
-# Model 2: Ridge regression (needs imputation + scaling)
-# ---------------------------------------------------------------------------
-
-print("\n=== Ridge ===")
-fill = train[FEATURES].mean()  # impute NaN with train-set mean
+print("\nridge")
+fill = train[FEATURES].mean()
 def prep_ridge(df):
     return df[FEATURES].fillna(fill).values
 
@@ -104,20 +74,10 @@ metrics(cal[TARGET],   ridge_cal,   "cal")
 metrics(test[TARGET],  ridge_test,  "test")
 
 
-# ---------------------------------------------------------------------------
-# Model 3: XGBoost — two flavors
-#   3a. with lag features (matches Ridge above)
-#   3b. WITHOUT lag features (residual_lag1, spread_lag1)
-#
-# Lag features dominate because spreads are autocorrelated. The "no-lag" run
-# is the real test of whether the structural features (rating/sector/equity/
-# macro/benchmark) carry signal — and it's the harder bar for the GNN.
-# ---------------------------------------------------------------------------
-
 LAG_COLS = ["residual_lag1", "spread_lag1"]
 
 def fit_xgb(features, label):
-    print(f"\n=== XGBoost ({label}) ===")
+    print(f"\nxgboost ({label})")
     m = xgb.XGBRegressor(
         n_estimators=500, max_depth=6, learning_rate=0.05,
         subsample=0.8, colsample_bytree=0.8,
@@ -136,36 +96,24 @@ xgb_model    = fit_xgb(FEATURES, "with lag")
 xgb_no_lag   = fit_xgb([f for f in FEATURES if f not in LAG_COLS], "no lag")
 
 
-# ---------------------------------------------------------------------------
-# Top feature importances (both models)
-# ---------------------------------------------------------------------------
-
-print("\n=== Top 10 features (with lag) ===")
+print("\ntop 10 features (with lag)")
 print(pd.Series(xgb_model.feature_importances_, index=FEATURES)
         .sort_values(ascending=False).head(10).to_string())
-print("\n=== Top 10 features (no lag) ===")
+print("\ntop 10 features (no lag)")
 no_lag_feats = [f for f in FEATURES if f not in LAG_COLS]
 print(pd.Series(xgb_no_lag.feature_importances_, index=no_lag_feats)
         .sort_values(ascending=False).head(10).to_string())
 
-
-# ---------------------------------------------------------------------------
-# Save predictions for Phase 5 (conformal)
-# ---------------------------------------------------------------------------
 
 out = pd.DataFrame({
     "cusip":         panel.cusip.values,
     "date":          panel.date.values,
     "split":         panel.split.values,
     "residual_true": panel[TARGET].values,
-    "ridge_pred":    np.concatenate([ridge_train, ridge_cal, ridge_test])[
-        np.argsort(np.concatenate([train.index, cal.index, test.index]))
-    ],
 })
-# simpler reconstruction: predict over the whole panel for each model
 out["ridge_pred"]      = scaler.transform(panel[FEATURES].fillna(fill).values) @ ridge.coef_ + ridge.intercept_
 out["xgb_pred"]        = xgb_model.predict(panel[FEATURES])
 out["xgb_nolag_pred"]  = xgb_no_lag.predict(panel[no_lag_feats])
 
 out.to_parquet(DATA / "baseline_predictions.parquet")
-print(f"\nSaved {len(out):,} predictions to data/baseline_predictions.parquet")
+print(f"\nwrote {len(out):,} rows to baseline_predictions.parquet")

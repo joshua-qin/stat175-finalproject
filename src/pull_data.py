@@ -1,32 +1,17 @@
-"""
-Data pull for STAT 175 final: bond spread + conformal GNN project.
-
-Run sections incrementally. Each step caches to parquet so you can resume
-without re-querying WRDS.
-"""
-
-import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import wrds
+import pandas_datareader.data as pdr
 
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-# 6-month window. Enhanced TRACE has ~18mo delay, so 2024 is the latest
-# fully-available period as of 2026.
 START = "2024-01-01"
 END   = "2024-06-30"
 
-db = wrds.Connection()  # prompts for WRDS username/password the first time
+db = wrds.Connection()
 
-
-# ---------------------------------------------------------------------------
-# 1. Bond universe from Mergent FISD
-# ---------------------------------------------------------------------------
-# Filter aggressively — we want clean, vanilla, liquid IG bonds.
-# Callable/convertible/putable bonds need optionality models we don't have time for.
 
 bonds_path = DATA_DIR / "bonds.parquet"
 if not bonds_path.exists():
@@ -43,7 +28,7 @@ if not bonds_path.exists():
           AND convertible = 'N'
           AND putable = 'N'
           AND asset_backed = 'N'
-          AND offering_amt >= 100000          -- $100M+ outstanding (units = $1k)
+          AND offering_amt >= 100000
           AND maturity > '{END}'
           AND offering_date < '{START}'
     """, date_cols=["offering_date", "maturity"])
@@ -51,13 +36,8 @@ if not bonds_path.exists():
 else:
     bonds = pd.read_parquet(bonds_path)
 
-print(f"Universe: {len(bonds):,} bonds")
+print(f"bonds: {len(bonds):,}")
 
-
-# ---------------------------------------------------------------------------
-# 2. Current rating per bond (latest before START)
-# ---------------------------------------------------------------------------
-# FISD ratings are event-based; collapse to the most recent rating as of START.
 
 ratings_path = DATA_DIR / "ratings.parquet"
 if not ratings_path.exists():
@@ -68,14 +48,11 @@ if not ratings_path.exists():
         WHERE issue_id IN {issue_ids}
           AND rating_date <= '{START}'
     """, date_cols=["rating_date"])
-    # Most recent rating per (issue_id, rating_type), then collapse across raters
     latest = (ratings.sort_values("rating_date")
                      .groupby(["issue_id", "rating_type"]).tail(1))
-    # A bond is IG if any rater says so as of START
     ig_per_bond = (latest.groupby("issue_id")
                          .investment_grade.agg(lambda s: (s == 'Y').any())
                          .rename("is_ig").reset_index())
-    # Keep one rating string per bond (prefer S&P/SPR, fall back to first)
     rating_str = (latest.assign(prio=lambda d: (d.rating_type != 'SPR').astype(int))
                         .sort_values(["issue_id", "prio", "rating_date"])
                         .groupby("issue_id").head(1)[["issue_id", "rating"]])
@@ -88,14 +65,8 @@ ig_ids = latest_summary[latest_summary.is_ig].issue_id
 bonds = bonds[bonds.issue_id.isin(ig_ids)].merge(
     latest_summary[["issue_id", "rating"]], on="issue_id"
 )
-print(f"After IG filter: {len(bonds):,} bonds")
+print(f"after IG filter: {len(bonds):,}")
 
-
-# ---------------------------------------------------------------------------
-# 3. TRACE trades for the universe in the window
-# ---------------------------------------------------------------------------
-# Volume-weight yields to daily per bond. Drop tiny odd-lot prints (<$100k)
-# which are noisy and trade off-market.
 
 trades_path = DATA_DIR / "trades_daily.parquet"
 if not trades_path.exists():
@@ -108,7 +79,7 @@ if not trades_path.exists():
           AND cusip_id IN {cusips}
           AND rptd_pr > 0
           AND yld_pt IS NOT NULL
-          AND yld_pt > 0 AND yld_pt < 30      -- drop bogus yields (TRACE data errors)
+          AND yld_pt > 0 AND yld_pt < 30
           AND entrd_vol_qt >= 25000
     """, date_cols=["date"])
     daily = (raw.assign(wy=raw.yld * raw["size"])
@@ -121,16 +92,8 @@ if not trades_path.exists():
 else:
     daily = pd.read_parquet(trades_path)
 
-print(f"Daily trade obs: {len(daily):,}")
+print(f"daily trade obs: {len(daily):,}")
 
-
-# ---------------------------------------------------------------------------
-# 4. Treasury yield curve from FRED
-# ---------------------------------------------------------------------------
-# Used to compute g-spread = bond YTM − interpolated Treasury yield at matched
-# maturity. These are the standard CMT (constant-maturity) tenors.
-
-import pandas_datareader.data as pdr
 
 tsy_path = DATA_DIR / "treasury.parquet"
 if not tsy_path.exists():
@@ -143,14 +106,9 @@ else:
     tsy.columns = [int(c) for c in tsy.columns]
 
 
-# ---------------------------------------------------------------------------
-# 5. Compute g-spreads
-# ---------------------------------------------------------------------------
-
 panel = daily.merge(bonds[["cusip", "maturity", "rating", "issuer_id"]], on="cusip")
 panel["years_to_mat"] = (panel.maturity - panel.date).dt.days / 365.25
 
-# Vectorized 2D interpolation: per-day Treasury curve, per-row maturity.
 tsy_aligned = tsy.reindex(panel.date.values).reset_index(drop=True)
 tenors = np.array(tsy.columns, dtype=float)
 yld_matrix = tsy_aligned.values
@@ -161,20 +119,12 @@ y_lo = yld_matrix[np.arange(len(panel)), idx - 1]
 y_hi = yld_matrix[np.arange(len(panel)), idx]
 w = (mat - t_lo) / (t_hi - t_lo)
 panel["tsy_yld"] = y_lo + w * (y_hi - y_lo)
-panel["g_spread"] = (panel.yld - panel.tsy_yld) * 100   # bps
+panel["g_spread"] = (panel.yld - panel.tsy_yld) * 100
 
-# Drop residual outliers: extreme negatives are TRACE errors; extreme
-# positives are fallen angels we shouldn't model in an "IG" universe.
 n0 = len(panel)
 panel = panel[panel.g_spread.between(-50, 800)].reset_index(drop=True)
-print(f"Dropped {n0 - len(panel):,} outlier obs ({(n0-len(panel))/n0*100:.1f}%)")
+print(f"dropped {n0 - len(panel):,} g-spread outliers")
 
-
-# ---------------------------------------------------------------------------
-# 6. Benchmark + residual
-# ---------------------------------------------------------------------------
-# Benchmark: median g-spread within (rating, maturity bucket) per day.
-# Residual is what we'll actually try to predict.
 
 panel["mat_bucket"] = pd.cut(panel.years_to_mat,
                              bins=[0, 2, 5, 10, 20, 100],
@@ -183,13 +133,10 @@ panel["benchmark"] = (panel.groupby(["date", "rating", "mat_bucket"], observed=T
                           .g_spread.transform("median"))
 panel["residual"] = panel.g_spread - panel.benchmark
 
-# Tail clip on the residual itself — the benchmark is a noisy median, so a few
-# bonds end up far from their bucket. Drop them rather than train on them.
 n1 = len(panel)
 panel = panel[panel.residual.between(-150, 150)].reset_index(drop=True)
-print(f"Dropped {n1 - len(panel):,} residual-tail obs ({(n1-len(panel))/n1*100:.1f}%)")
+print(f"dropped {n1 - len(panel):,} residual-tail obs")
 
 panel.to_parquet(DATA_DIR / "panel.parquet")
-print(f"Final panel: {len(panel):,} rows, "
-      f"{panel.cusip.nunique()} bonds, {panel.date.nunique()} days")
+print(f"panel: {len(panel):,} rows, {panel.cusip.nunique()} bonds, {panel.date.nunique()} days")
 print(panel[["g_spread", "benchmark", "residual"]].describe())

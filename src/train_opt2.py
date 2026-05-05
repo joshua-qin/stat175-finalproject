@@ -1,24 +1,3 @@
-"""
-Option 2: Late-fusion ensemble.
-
-Ridge/XGBoost predictions bypass graph convolution entirely. They are
-concatenated to the graph embedding AFTER both GraphConv layers and enter
-only at the final output head:
-
-  node features → GraphConv → GraphConv → embedding (128-dim)
-                                               ↓
-                               concat(embedding, base_pred_scaled) → Linear(129,1)
-                             + skip: Linear(in_dim, 1)(node features)
-
-Because base_pred never enters message passing it cannot be corrupted by
-neighbor averaging. Unlike Option 1, the base prediction is not hard-wired —
-the head learns its own weight for it — so there is no guarantee of matching
-base-model performance, but the architecture has more flexibility.
-
-Outputs:
-  data/gnn_opt2_predictions.parquet
-"""
-
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -28,7 +7,7 @@ from torch_geometric.nn import GraphConv
 from torch_geometric.data import Data
 from sklearn.preprocessing import StandardScaler
 
-DATA   = Path(__file__).parent / "data"
+DATA   = Path(__file__).resolve().parent.parent / "data"
 GRAPHS = DATA / "graphs"
 
 DEVICE = torch.device(
@@ -36,14 +15,11 @@ DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else
     "cpu"
 )
-print(f"Device: {DEVICE}")
+print(f"device: {DEVICE}")
 
 torch.manual_seed(0)
 np.random.seed(0)
 
-# ---------------------------------------------------------------------------
-# Splits
-# ---------------------------------------------------------------------------
 
 summary = pd.read_parquet(GRAPHS / "_summary.parquet").sort_values("snapshot")
 snaps = summary.snapshot.tolist()
@@ -53,11 +29,8 @@ CAL_END   = "2024-05-27"
 train_snaps = [s for s in snaps if s <= TRAIN_END]
 cal_snaps   = [s for s in snaps if TRAIN_END < s <= CAL_END]
 test_snaps  = [s for s in snaps if s > CAL_END]
-print(f"Snapshots: train={len(train_snaps)}, cal={len(cal_snaps)}, test={len(test_snaps)}")
+print(f"snapshots train={len(train_snaps)} cal={len(cal_snaps)} test={len(test_snaps)}")
 
-# ---------------------------------------------------------------------------
-# Features
-# ---------------------------------------------------------------------------
 
 NUMERIC_WITHLAG = [
     "years_to_mat", "coupon", "rating_num",
@@ -70,7 +43,6 @@ SECTORS = ["Manufacturing", "Finance", "TransportUtilComm", "Services",
            "Agriculture"]
 TARGET = "residual"
 
-# Weekly baseline predictions
 _base = pd.read_parquet(DATA / "baseline_predictions.parquet")
 _base["snapshot"] = pd.to_datetime(_base["date"]).dt.to_period("W-MON").dt.start_time
 weekly_base = (
@@ -79,9 +51,6 @@ weekly_base = (
 )
 weekly_base["snapshot"] = pd.to_datetime(weekly_base["snapshot"])
 
-# ---------------------------------------------------------------------------
-# Data helpers
-# ---------------------------------------------------------------------------
 
 def build_X(nodes, numeric_cols, fill, scaler):
     num = nodes[numeric_cols].fillna(fill).values
@@ -103,7 +72,6 @@ def fit_scaler(snap_list, numeric_cols):
 
 
 def fit_meta_stats(snap_list, meta_col):
-    """Compute mean/std of meta_col over training snapshots for standardization."""
     vals = []
     for s in snap_list:
         snap_ts = pd.Timestamp(s)
@@ -139,9 +107,6 @@ def load_snapshot(snap, numeric_cols, fill, scaler, meta_col, meta_mean, meta_st
     )
     return data, nodes.cusip.values, torch.from_numpy(meta_scaled)
 
-# ---------------------------------------------------------------------------
-# Model — late fusion: base_pred enters AFTER graph conv at the head
-# ---------------------------------------------------------------------------
 
 class BondGNNLateFusion(torch.nn.Module):
     def __init__(self, in_dim, hidden_dim=128, dropout=0.2):
@@ -151,7 +116,7 @@ class BondGNNLateFusion(torch.nn.Module):
         self.conv2 = GraphConv(hidden_dim, hidden_dim)
         self.norm2 = torch.nn.LayerNorm(hidden_dim)
         self.skip  = torch.nn.Linear(in_dim, 1)
-        self.head  = torch.nn.Linear(hidden_dim + 1, 1)  # +1 for fused base_pred
+        self.head  = torch.nn.Linear(hidden_dim + 1, 1)
         self.dropout = dropout
 
     def forward(self, x, edge_index, edge_weight, meta):
@@ -161,16 +126,13 @@ class BondGNNLateFusion(torch.nn.Module):
         h_fused = torch.cat([h, meta.unsqueeze(-1)], dim=-1)
         return (self.head(h_fused) + self.skip(x)).squeeze(-1)
 
-# ---------------------------------------------------------------------------
-# Train
-# ---------------------------------------------------------------------------
 
 def train_one(label, meta_col, n_epochs=75, lr=5e-4, weight_decay=1e-4):
-    print(f"\n=== GNN opt2 ({label}) ===")
+    print(f"\nlate-fusion gnn ({label})")
     fill, scaler = fit_scaler(train_snaps, NUMERIC_WITHLAG)
     meta_mean, meta_std = fit_meta_stats(train_snaps, meta_col)
     in_dim = len(NUMERIC_WITHLAG) + len(SECTORS)
-    print(f"  in_dim = {in_dim}, meta_col = {meta_col}")
+    print(f"  in_dim={in_dim}")
 
     cache = {}
     for s in snaps:
@@ -181,7 +143,10 @@ def train_one(label, meta_col, n_epochs=75, lr=5e-4, weight_decay=1e-4):
     model = BondGNNLateFusion(in_dim).to(DEVICE)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    best_cal, best_state, patience, bad = float("inf"), None, 8, 0
+    best_cal = float("inf")
+    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    patience = 8
+    bad = 0
 
     for epoch in range(1, n_epochs + 1):
         model.train()
@@ -209,7 +174,7 @@ def train_one(label, meta_col, n_epochs=75, lr=5e-4, weight_decay=1e-4):
         cal_rmse = float(np.sqrt(cal_sse / cal_n))
 
         if epoch % 5 == 0 or epoch == 1:
-            print(f"  epoch {epoch:3d}  train_rmse={train_rmse:6.2f}   cal_rmse={cal_rmse:6.2f}")
+            print(f"  epoch {epoch:3d}  train_rmse={train_rmse:6.2f}  cal_rmse={cal_rmse:6.2f}")
 
         if cal_rmse < best_cal - 1e-3:
             best_cal = cal_rmse
@@ -218,7 +183,7 @@ def train_one(label, meta_col, n_epochs=75, lr=5e-4, weight_decay=1e-4):
         else:
             bad += 1
             if bad >= patience:
-                print(f"  early stop at epoch {epoch} (best cal_rmse={best_cal:.2f})")
+                print(f"  early stop at epoch {epoch} (best_cal={best_cal:.2f})")
                 break
 
     model.load_state_dict(best_state)
@@ -242,7 +207,7 @@ def train_one(label, meta_col, n_epochs=75, lr=5e-4, weight_decay=1e-4):
         ss_res = ((sub.residual_true - sub[f"pred_{label}"]) ** 2).sum()
         ss_tot = ((sub.residual_true - sub.residual_true.mean()) ** 2).sum()
         r2 = 1 - ss_res / ss_tot
-        print(f"  {sp:5s}  RMSE={rmse:6.2f} bps   MAE={mae:6.2f} bps   R²={r2:+.4f}")
+        print(f"  {sp:5s}  RMSE={rmse:6.2f}  MAE={mae:6.2f}  R2={r2:+.4f}")
     return df
 
 
@@ -252,4 +217,4 @@ df_xgb   = train_one("xgb_gnn_opt2",  "xgb_pred")
 out = df_ridge.merge(df_xgb[["cusip", "snapshot", "pred_xgb_gnn_opt2"]],
                      on=["cusip", "snapshot"], how="outer")
 out.to_parquet(DATA / "gnn_opt2_predictions.parquet")
-print(f"\nSaved {len(out):,} predictions to data/gnn_opt2_predictions.parquet")
+print(f"\nwrote {len(out):,} rows to gnn_opt2_predictions.parquet")
